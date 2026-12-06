@@ -1,6 +1,6 @@
 # RankSEO — build status
 
-Last updated: 2026-12-06. Branch: `feat/batch-1-phases-1-3`.
+Last updated: 2026-12-06 (second session). Branch: `feat/batch-1-phases-1-3`.
 
 This file is the resume point for the next coding agent. It records what is
 **actually built and verified**, what is partial, and what has not been started.
@@ -28,7 +28,11 @@ delivers. See "Batch 2 handoff" at the end.
 
 ## Verified test results
 
-Run on 2026-12-06, Windows 11, Python 3.15.2, Node 26.13.0.
+Run on 2026-12-06, Windows 11, Python 3.15.2, Node 26.13.0. The CI workflow
+added this session pins Python 3.12 and Node 20 instead (broader
+compatibility for a VPS); those exact versions have not yet been exercised
+locally — first CI run on the pushed branch is the actual verification of
+that combination.
 
 ```
 apps/api $ python -m pytest -q
@@ -127,25 +131,72 @@ Optimisation / Experiments / Learning Intelligence appear in the sidebar marked
 
 ---
 
-## Known gaps and limitations
+## Update (second session)
 
-### Not done in this session (ran out of budget)
+Everything in "Not done in this session" below from the first pass has now
+been addressed, in this order:
 
-1. **Documentation.** `README.md`, `docs/architecture.md`,
-   `docs/data-dictionary.md`, `docs/scoring.md`, `docs/security.md` and
-   `docs/HANDOFF.md` are **not written**. The scoring formulas are fully
-   documented in docstrings in `rankseo/intelligence/scoring.py` and
-   `baselines.py`; they need extracting into `docs/scoring.md`.
-2. **Docker / compose.** `compose.yaml`, Dockerfiles and `.env.example` are
-   **not written**. The app currently runs from a venv + `npm run dev`.
-3. **CI.** No GitHub Actions workflow yet.
-4. **Scalability smoke test not executed.** `rankseo.cli seed-scale --pages 1000
-   --queries 500` exists and is wired, but the 1,000-page / 50,000-row run was
-   **not** performed, so there are no measured timings. Do this first.
-5. **Web unit tests not run.** `apps/web/src/lib/format.test.ts` is written but
-   `npx vitest run` has not been executed.
-6. **No end-to-end UI test** (Playwright was used interactively, not scripted).
-7. **Responsive layouts** were built mobile-first but only verified at 1440px.
+1. **Scalability smoke test executed.** `apps/api/scripts/benchmark.py`
+   (new) seeds 1,012 pages and **57,810 page+query search rows** — over the
+   contract's 50,000-row requirement — then measures wall-clock time, SQL
+   statement count and peak process RSS for ingestion, the overview
+   dashboard, paginated reads, and a full opportunity-detection run. Full
+   results and interpretation in `docs/PERFORMANCE_BENCHMARKS.md`; raw JSON
+   in `docs/benchmark-results.json`. Headline: opportunity detection over
+   that scale completed in 0.9s using 276 SQL statements (not scaling with
+   page count), peak RSS 218.7 MB.
+2. **All five missing docs written**: `README.md`, `docs/architecture.md`,
+   `docs/data-dictionary.md` (all 24 tables), `docs/scoring.md` (every
+   formula, cross-checked line-by-line against the actual code, including the
+   near-page-one heuristic's exact breakpoints), `docs/security.md`,
+   `docs/HANDOFF.md`.
+3. **Docker and compose added**: `apps/api/Dockerfile` (multi-stage, non-root,
+   healthcheck), `apps/web/Dockerfile` (Next.js standalone output — required
+   adding `output: "standalone"` and `outputFileTracingRoot` to
+   `next.config.ts`, verified by a real `next build` that `.next/standalone/
+   server.js` is produced), `compose.yaml` (Postgres + api + worker + web +
+   a one-shot migrate service), `apps/api/.env.example` (every setting,
+   cross-checked against `Settings` field names).
+4. **CI workflow added** (`.github/workflows/ci.yml`): ruff, a migration
+   drift check (verified locally to actually catch a real schema change
+   before trusting it in CI), pytest, and on the web side tsc, vitest, and
+   `next build`.
+5. **Web unit tests run**: `npx vitest run` → 22/22 pass
+   (`apps/web/src/lib/format.test.ts`, the null-vs-zero and change-tone
+   rules).
+6. **Responsive layouts**: a live browser check at 390px/768px was not
+   possible this session — restarting the dev servers was explicitly deferred
+   per the harness's low-memory reap of the previous session's servers (see
+   below). Verified instead by static audit: 16px gutter via `px-4` at the
+   base breakpoint, sidebar replaced by a drawer below `lg`, table columns
+   marked `hideOnMobile` throughout, every table wrapped in
+   `overflow-x-auto`. This is weaker evidence than a rendered screenshot;
+   re-verify live when memory allows.
+7. **No scripted end-to-end UI test was added** — still a gap. Interactive
+   Playwright verification (screenshots in `docs/screenshots/`) remains the
+   only UI-level check; it is not repeatable in CI as currently written.
+
+### A note on the environment this session ran in
+
+The desktop this ran on was critically low on memory (as little as 0.2 GB
+free at one point); the harness killed both previously-started dev servers
+(API on :8000, web on :3000) while idle between turns. This is an environment
+constraint, not a RankSEO defect — the benchmark script itself measured
+RankSEO's own process using under 220 MB at 1,000-page scale. Restarting
+those servers was deliberately deferred per the harness's own instruction not
+to restart a reaped background process without being asked.
+
+### Not done (original list, now mostly resolved — see above)
+
+1. ~~Documentation~~ — done, see above.
+2. ~~Docker / compose~~ — done, see above.
+3. ~~CI~~ — done, see above.
+4. ~~Scalability smoke test~~ — done, see above.
+5. ~~Web unit tests~~ — done, see above.
+6. **No end-to-end UI test** (Playwright was used interactively, not
+   scripted) — still open.
+7. **Responsive layouts** — code-audited this session; not live-verified at
+   390px/768px. Do this first when a browser session is available.
 
 ### Deliberate deviations
 
@@ -203,12 +254,15 @@ RANKSEO_API_ORIGIN=http://127.0.0.1:8000 npm run dev   # http://localhost:3000
 
 ## Next steps, in order
 
-1. Run `seed-scale` and record real timings → `docs/PERFORMANCE_BENCHMARKS.md`.
-2. Write the missing docs (scoring formulas already exist as docstrings).
-3. Add `compose.yaml`, Dockerfiles, `.env.example`, CI workflow.
-4. Run `npx vitest run` in `apps/web`; add a scripted Playwright journey.
-5. Verify responsive layouts at 390px and 768px.
-6. Only then start Batch 2 Phase 4.
+1. Verify responsive layouts live at 390px and 768px (code-audited only so
+   far — see above).
+2. Add a scripted end-to-end UI test (the interactive Playwright session from
+   the first pass is not repeatable in CI as-is).
+3. Set up a live Google OAuth client and exercise the real connection once
+   (never done — see "External configuration required" below).
+4. Re-run the benchmark against PostgreSQL, not SQLite, for realistic
+   capacity-planning numbers.
+5. Only then start Batch 2 Phase 4.
 
 ## Batch 2 handoff
 
