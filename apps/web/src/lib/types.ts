@@ -654,3 +654,151 @@ export interface Health {
   worker_queue: Record<string, number> | null;
   checks: Record<string, unknown>;
 }
+
+/* ====================================================================== */
+/* Batch 2 — Phase 4: adaptive SEO metadata engine                         */
+/* ====================================================================== */
+
+export type RecommendationStatus =
+  | "detected"
+  | "candidate_generated"
+  | "validated"
+  | "under_review"
+  | "approved"
+  | "scheduled"
+  | "published"
+  | "measuring"
+  | "retained"
+  | "rollback"
+  | "rejected"
+  | "cancelled"
+  | "failed"
+  | "superseded";
+
+export interface PageProfile {
+  page_id: string;
+  site_id: string;
+  canonical_url: string | null;
+  page_category: string;
+  primary_intent: string | null;
+  primary_intent_confidence: number | null;
+  secondary_intents: string[];
+  cluster_ids: string[];
+  cluster_labels: string[];
+  clicks_28d: number;
+  impressions_28d: number;
+  ctr_28d: number | null;
+  avg_position_28d: number | null;
+  business_relevance: number | null;
+  business_name: string | null;
+  business_category: string | null;
+  served_locations: string[];
+  excluded_locations: string[];
+  served_services: string[];
+  excluded_services: string[];
+  brand_terms: string[];
+  brand_constraints: string | null;
+  verified_facts: Record<string, unknown>;
+  optimisation_status: string;
+  previous_metadata_version_count: number;
+  previous_outcomes: string[];
+  is_eligible: boolean;
+  ineligibility_reasons: string[];
+  evidence_through: string | null;
+  evidence_sources: string[];
+  computed_at: string;
+}
+
+export interface MetadataCandidateValidation {
+  id: string;
+  rule_code: string;
+  severity: "hard_failure" | "warning" | "info";
+  passed: boolean;
+  message: string;
+}
+
+export interface MetadataCandidate {
+  id: string;
+  page_id: string;
+  opportunity_id: string | null;
+  cluster_id: string | null;
+  strategy: string;
+  title: string;
+  description: string;
+  rationale: string;
+  score: number | null;
+  score_display: number | null;
+  score_components: ScoreBreakdown;
+  confidence: string;
+  hard_failures: string[];
+  warnings: string[];
+  status: string;
+  rule_version: string;
+  title_pixel_width_estimate: number | null;
+  description_pixel_width_estimate: number | null;
+  validations: MetadataCandidateValidation[];
+}
+
+export interface OptimisationApprovalEntry {
+  id: string;
+  actor_user_id: string | null;
+  action: string;
+  previous_status: string;
+  new_status: string;
+  note: string | null;
+  created_at: string;
+}
+
+export interface OptimisationRecommendation {
+  id: string;
+  site_id: string;
+  page_id: string;
+  opportunity_id: string | null;
+  cluster_id: string | null;
+  selected_candidate_id: string | null;
+  alternative_candidate_ids: string[];
+  existing_title: string | null;
+  existing_description: string | null;
+  reason: string;
+  business_relevance: number | null;
+  expected_opportunity: Record<string, unknown>;
+  supporting_data: Record<string, unknown>;
+  quality_score: number | null;
+  risk_assessment: { level?: string; factors?: string[] };
+  recommended_duration_days: number;
+  status: RecommendationStatus;
+  status_note: string | null;
+  status_changed_at: string | null;
+  revalidated_at: string | null;
+  revalidation_passed: boolean | null;
+  deployment_version_id: string | null;
+  experiment_id: string | null;
+  rule_version: string;
+  scheduled_for: string | null;
+  created_at: string;
+  updated_at: string;
+  page_url: string | null;
+  page_path: string | null;
+}
+
+export interface OptimisationRecommendationDetail {
+  recommendation: OptimisationRecommendation;
+  selected_candidate: MetadataCandidate | null;
+  alternative_candidates: MetadataCandidate[];
+  approvals: OptimisationApprovalEntry[];
+  profile: PageProfile | null;
+}
+
+export interface OptimisationSummary {
+  by_status: Record<string, number>;
+  needs_review: number;
+  average_quality_score: number | null;
+  recent_generation_jobs: Record<string, unknown>[];
+}
+
+export interface MetadataScoringSettings {
+  rule_version: string;
+  weights: Record<string, number>;
+  documentation: string;
+  notes: string[];
+}

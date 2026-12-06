@@ -674,3 +674,173 @@ class HealthOut(BaseModel):
     migrations_applied: bool | None = None
     worker_queue: dict[str, int] | None = None
     checks: dict[str, Any] = Field(default_factory=dict)
+
+
+# ============================================================================
+# Batch 2 — Phase 4: adaptive SEO metadata engine
+# ============================================================================
+class PageProfileOut(BaseModel):
+    page_id: str
+    site_id: str
+    canonical_url: str | None
+    page_category: str
+    primary_intent: str | None
+    primary_intent_confidence: float | None
+    secondary_intents: list[str]
+    cluster_ids: list[str]
+    cluster_labels: list[str]
+    clicks_28d: int
+    impressions_28d: int
+    ctr_28d: float | None
+    avg_position_28d: float | None
+    business_relevance: float | None
+    business_name: str | None
+    business_category: str | None
+    served_locations: list[str]
+    excluded_locations: list[str]
+    served_services: list[str]
+    excluded_services: list[str]
+    brand_terms: list[str]
+    brand_constraints: str | None
+    verified_facts: dict[str, Any]
+    optimisation_status: str
+    previous_metadata_version_count: int
+    previous_outcomes: list[str]
+    is_eligible: bool
+    ineligibility_reasons: list[str]
+    evidence_through: datetime | None
+    evidence_sources: list[str]
+    computed_at: datetime
+
+
+class MetadataCandidateValidationOut(ApiModel):
+    id: str
+    rule_code: str
+    severity: str
+    passed: bool
+    message: str
+
+
+class MetadataCandidateOut(ApiModel):
+    id: str
+    page_id: str
+    opportunity_id: str | None
+    cluster_id: str | None
+    strategy: str
+    title: str
+    description: str
+    rationale: str
+    score: float | None
+    score_display: int | None
+    score_components: dict[str, Any]
+    confidence: str
+    hard_failures: list[str]
+    warnings: list[str]
+    status: str
+    rule_version: str
+    title_pixel_width_estimate: int | None
+    description_pixel_width_estimate: int | None
+    validations: list[MetadataCandidateValidationOut] = Field(default_factory=list)
+
+
+class OptimisationApprovalOut(ApiModel):
+    id: str
+    actor_user_id: str | None
+    action: str
+    previous_status: str
+    new_status: str
+    note: str | None
+    created_at: datetime
+
+
+class OptimisationRecommendationOut(ApiModel):
+    id: str
+    site_id: str
+    page_id: str
+    opportunity_id: str | None
+    cluster_id: str | None
+    selected_candidate_id: str | None
+    alternative_candidate_ids: list[str]
+    existing_title: str | None
+    existing_description: str | None
+    reason: str
+    business_relevance: float | None
+    expected_opportunity: dict[str, Any]
+    supporting_data: dict[str, Any]
+    quality_score: float | None
+    risk_assessment: dict[str, Any]
+    recommended_duration_days: int
+    status: str
+    status_note: str | None
+    status_changed_at: datetime | None
+    revalidated_at: datetime | None
+    revalidation_passed: bool | None
+    deployment_version_id: str | None
+    experiment_id: str | None
+    rule_version: str
+    scheduled_for: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    page_url: str | None = None
+    page_path: str | None = None
+
+
+class OptimisationRecommendationDetailOut(BaseModel):
+    recommendation: OptimisationRecommendationOut
+    selected_candidate: MetadataCandidateOut | None
+    alternative_candidates: list[MetadataCandidateOut]
+    approvals: list[OptimisationApprovalOut]
+    profile: PageProfileOut | None
+
+
+class GenerateRequest(BaseModel):
+    page_id: str | None = None
+    opportunity_id: str | None = None
+    force_new: bool = False
+
+
+class BulkGenerateRequest(BaseModel):
+    page_ids: list[str] | None = None
+    page_category: str | None = None
+    geo: str | None = None
+    cluster_id: str | None = None
+    missing_metadata: bool = False
+    duplicate_metadata: bool = False
+    high_priority: bool = False
+    min_score: float | None = None
+    declining_performance: bool = False
+    limit: int = Field(default=200, ge=1, le=5000)
+
+
+class UpdateRecommendationRequest(BaseModel):
+    status: Literal[
+        "under_review", "approved", "scheduled", "rejected", "cancelled", "measuring",
+        "retained", "rollback", "superseded",
+    ]
+    note: str | None = Field(default=None, max_length=2000)
+    scheduled_for: datetime | None = None
+    selected_candidate_id: str | None = None
+
+
+class BulkUpdateRecommendationRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    status: Literal["approved", "rejected", "cancelled"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class OptimisationSummaryOut(BaseModel):
+    by_status: dict[str, int]
+    needs_review: int
+    average_quality_score: float | None
+    recent_generation_jobs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class MetadataScoringSettingsOut(BaseModel):
+    rule_version: str
+    weights: dict[str, float]
+    documentation: str
+    notes: list[str]
+
+
+class UpdateMetadataScoringSettingsRequest(BaseModel):
+    weights: dict[str, float] | None = None

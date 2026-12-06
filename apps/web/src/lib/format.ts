@@ -196,6 +196,49 @@ export function intentLabel(intent: string): string {
   return humanise(intent);
 }
 
+const STRATEGY_LABELS: Record<string, string> = {
+  primary_keyword_alignment: "Primary keyword",
+  commercial_intent_alignment: "Commercial intent",
+  geographic_relevance: "Geographic relevance",
+  benefit_driven: "Benefit-driven",
+  brand_led: "Brand-led",
+  query_cluster_alignment: "Query cluster alignment",
+  seasonal_relevance: "Seasonal relevance",
+  ctr_opportunity_optimisation: "CTR opportunity",
+  verified_price_or_offer: "Verified offer",
+  search_intent_clarification: "Intent clarification",
+};
+
+export function strategyLabel(strategy: string): string {
+  return STRATEGY_LABELS[strategy] ?? humanise(strategy);
+}
+
+const RECOMMENDATION_STATUS_TONE: Record<
+  string,
+  "neutral" | "accent" | "positive" | "negative" | "caution"
+> = {
+  detected: "neutral",
+  candidate_generated: "neutral",
+  validated: "neutral",
+  under_review: "accent",
+  approved: "positive",
+  scheduled: "accent",
+  published: "positive",
+  measuring: "accent",
+  retained: "positive",
+  rollback: "caution",
+  rejected: "negative",
+  cancelled: "neutral",
+  failed: "negative",
+  superseded: "neutral",
+};
+
+export function recommendationStatusTone(
+  status: string,
+): "neutral" | "accent" | "positive" | "negative" | "caution" {
+  return RECOMMENDATION_STATUS_TONE[status] ?? "neutral";
+}
+
 /** Lower average position is better, so a negative delta is an improvement. */
 export function changeTone(
   value: number | null | undefined,

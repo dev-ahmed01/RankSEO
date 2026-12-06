@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, tasks  # noqa: F401 - importing tasks registers job handlers
-from .api import auth, crawls, integrations, intelligence, search, sites, system, workspaces
+from .api import auth, crawls, integrations, intelligence, optimisation, search, sites, system, workspaces
 from .config import get_settings
 
 log = logging.getLogger(__name__)
@@ -132,6 +132,7 @@ def create_app() -> FastAPI:
     app.include_router(search.router, prefix=prefix)
     app.include_router(integrations.router, prefix=prefix)
     app.include_router(intelligence.router, prefix=prefix)
+    app.include_router(optimisation.router, prefix=prefix)
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:

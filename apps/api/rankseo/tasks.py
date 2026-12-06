@@ -44,6 +44,8 @@ from .models import (
     User,
     VerificationChallenge,
 )
+from .optimisation.recommendations import BulkFilter, generate_for_page, resolve_bulk_targets
+from .optimisation.scoring import MetadataWeights
 from .security import stable_hash
 from .services import verification as verify_service
 
@@ -54,6 +56,7 @@ JOB_SITE_VERIFY = "site_verify"
 JOB_GSC_SYNC = "gsc_sync"
 JOB_CSV_IMPORT = "csv_import"
 JOB_OPPORTUNITY_RUN = "opportunity_run"
+JOB_METADATA_GENERATION = "metadata_generation"
 
 
 def _job_actor(context: JobContext) -> dict[str, Any]:
@@ -645,24 +648,100 @@ def opportunity_run(context: JobContext) -> dict[str, Any]:
     }
 
 
+# --------------------------------------------------------- Phase 4: metadata
+@register(JOB_METADATA_GENERATION)
+def metadata_generation(context: JobContext) -> dict[str, Any]:
+    """Bulk candidate generation. Bounded, paginated, cancellable, and never
+    itself publishes anything — see ``optimisation/recommendations.py``.
+    """
+    site = _require_site(context)
+    session = context.session
+    payload = context.payload
+
+    bulk_filter = BulkFilter(
+        page_ids=payload.get("page_ids"),
+        page_category=payload.get("page_category"),
+        geo=payload.get("geo"),
+        cluster_id=payload.get("cluster_id"),
+        missing_metadata=bool(payload.get("missing_metadata")),
+        duplicate_metadata=bool(payload.get("duplicate_metadata")),
+        high_priority=bool(payload.get("high_priority")),
+        min_score=payload.get("min_score"),
+        declining_performance=bool(payload.get("declining_performance")),
+        limit=int(payload.get("limit") or 200),
+    )
+    weights = MetadataWeights.from_settings(
+        (getattr(site.business_profile, "scoring_settings", None) or {}).get("metadata_scoring")
+        if site.business_profile
+        else None
+    )
+
+    targets = resolve_bulk_targets(session, site=site, bulk_filter=bulk_filter)
+    total = len(targets)
+    created = 0
+    skipped_existing = 0
+    failed: list[dict[str, str]] = []
+
+    for index, (page, opportunity) in enumerate(targets):
+        context.raise_if_cancelled()
+        try:
+            outcome = generate_for_page(
+                session, page=page, site=site, opportunity=opportunity, weights=weights,
+                generation_job_id=context.job.id,
+            )
+            if outcome.created:
+                created += 1
+            else:
+                skipped_existing += 1
+            session.commit()
+        except Exception as exc:  # noqa: BLE001 - one page's failure must not abort the batch
+            session.rollback()
+            failed.append({"page_id": page.id, "error": f"{type(exc).__name__}: {exc}"})
+            log.warning("metadata generation failed for page %s: %s", page.id, exc)
+        context.set_progress(
+            (index + 1) / max(total, 1), f"Processed {index + 1} of {total} page(s)"
+        )
+
+    record_audit(
+        session,
+        workspace_id=site.workspace_id,
+        **_job_actor(context),
+        action="metadata.bulk_generation_completed",
+        target_type="site",
+        target_id=site.id,
+        summary=f"Bulk generation: {created} new recommendation(s), {skipped_existing} already active, {len(failed)} failed",
+        metadata={"total_targets": total, "filter": payload},
+    )
+    session.commit()
+    return {
+        "total_targets": total,
+        "created": created,
+        "skipped_existing_active": skipped_existing,
+        "failed": failed,
+    }
+
+
 ALL_JOB_KINDS = (
     JOB_SITE_CRAWL,
     JOB_SITE_VERIFY,
     JOB_GSC_SYNC,
     JOB_CSV_IMPORT,
     JOB_OPPORTUNITY_RUN,
+    JOB_METADATA_GENERATION,
 )
 
 __all__ = [
     "ALL_JOB_KINDS",
     "JOB_CSV_IMPORT",
     "JOB_GSC_SYNC",
+    "JOB_METADATA_GENERATION",
     "JOB_OPPORTUNITY_RUN",
     "JOB_SITE_CRAWL",
     "JOB_SITE_VERIFY",
     "csv_import",
     "gsc_sync",
     "ingest_module",
+    "metadata_generation",
     "opportunity_run",
     "site_crawl",
     "site_verify",

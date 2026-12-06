@@ -901,3 +901,263 @@ class ExcludedQueryLog(Base):
     reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     matched_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# ===========================================================================
+# Batch 2 — Phase 4: adaptive SEO metadata engine
+#
+# Reuses Phase 2/3 data as evidence (Page, PageSnapshot, QueryCluster,
+# SearchPageQueryDaily, BusinessProfile, Opportunity) rather than duplicating
+# ingestion. See rankseo/optimisation/ for the logic; docs/METADATA_ENGINE.md
+# for the full design.
+# ===========================================================================
+
+RECOMMENDATION_DETECTED = "detected"
+RECOMMENDATION_CANDIDATE_GENERATED = "candidate_generated"
+RECOMMENDATION_VALIDATED = "validated"
+RECOMMENDATION_UNDER_REVIEW = "under_review"
+RECOMMENDATION_APPROVED = "approved"
+RECOMMENDATION_SCHEDULED = "scheduled"
+RECOMMENDATION_PUBLISHED = "published"
+RECOMMENDATION_MEASURING = "measuring"
+RECOMMENDATION_RETAINED = "retained"
+RECOMMENDATION_ROLLBACK = "rollback"
+RECOMMENDATION_REJECTED = "rejected"
+RECOMMENDATION_CANCELLED = "cancelled"
+RECOMMENDATION_FAILED = "failed"
+RECOMMENDATION_SUPERSEDED = "superseded"
+RECOMMENDATION_STATES = (
+    RECOMMENDATION_DETECTED, RECOMMENDATION_CANDIDATE_GENERATED, RECOMMENDATION_VALIDATED,
+    RECOMMENDATION_UNDER_REVIEW, RECOMMENDATION_APPROVED, RECOMMENDATION_SCHEDULED,
+    RECOMMENDATION_PUBLISHED, RECOMMENDATION_MEASURING, RECOMMENDATION_RETAINED,
+    RECOMMENDATION_ROLLBACK, RECOMMENDATION_REJECTED, RECOMMENDATION_CANCELLED,
+    RECOMMENDATION_FAILED, RECOMMENDATION_SUPERSEDED,
+)
+# States a recommendation can still move out of; everything else is terminal.
+RECOMMENDATION_NON_TERMINAL = (
+    RECOMMENDATION_DETECTED, RECOMMENDATION_CANDIDATE_GENERATED, RECOMMENDATION_VALIDATED,
+    RECOMMENDATION_UNDER_REVIEW, RECOMMENDATION_APPROVED, RECOMMENDATION_SCHEDULED,
+    RECOMMENDATION_PUBLISHED, RECOMMENDATION_MEASURING,
+)
+
+CANDIDATE_GENERATED = "generated"
+CANDIDATE_REJECTED = "rejected"
+CANDIDATE_SUPERSEDED = "superseded"
+CANDIDATE_SELECTED = "selected"
+CANDIDATE_STATUSES = (CANDIDATE_GENERATED, CANDIDATE_REJECTED, CANDIDATE_SUPERSEDED, CANDIDATE_SELECTED)
+
+
+class PageIntelligenceProfile(Base, TimestampMixin):
+    """Cached, computed snapshot — a read-through cache over Phase 2/3 data,
+    never an independent source of truth. Rebuilt entirely from Page,
+    PageSnapshot, QueryCluster, SearchPageQueryDaily and BusinessProfile by
+    ``optimisation/profile.py::build_profile``. ``evidence_through`` records
+    the freshest underlying timestamp so staleness is visible rather than
+    silently assumed current.
+    """
+
+    __tablename__ = "page_intelligence_profiles"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_page_intelligence_profiles_page_id_workspace_id",
+        ),
+        UniqueConstraint("page_id", name="uq_page_intelligence_profiles_page_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    canonical_url: Mapped[str | None] = mapped_column(String(2048))
+    page_category: Mapped[str] = mapped_column(String(40), default="other", nullable=False)
+    primary_intent: Mapped[str | None] = mapped_column(String(20))
+    primary_intent_confidence: Mapped[float | None] = mapped_column(Float)
+    secondary_intents: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    cluster_ids: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    cluster_labels: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    clicks_28d: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions_28d: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ctr_28d: Mapped[float | None] = mapped_column(Float)
+    avg_position_28d: Mapped[float | None] = mapped_column(Float)
+    business_relevance: Mapped[float | None] = mapped_column(Float)
+    business_name: Mapped[str | None] = mapped_column(String(200))
+    business_category: Mapped[str | None] = mapped_column(String(120))
+    served_locations: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    excluded_locations: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    served_services: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    excluded_services: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    brand_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    brand_constraints: Mapped[str | None] = mapped_column(Text)
+    verified_facts: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    optimisation_status: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
+    previous_metadata_version_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    previous_outcomes: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    is_eligible: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    ineligibility_reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    evidence_through: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    evidence_sources: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    computed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class MetadataScoringVersion(Base, TimestampMixin):
+    """Versioned registry of global metadata-quality scoring rulesets.
+
+    Mirrors how Phase 3 scoring is versioned (``Settings.scoring_rule_version``
+    plus per-site overrides in ``business_profiles.scoring_settings``): this
+    table is the changelog of global rulesets, while a site's live overrides
+    live in ``business_profiles.scoring_settings['metadata_weights'/'metadata_thresholds']``.
+    """
+
+    __tablename__ = "metadata_scoring_versions"
+    __table_args__ = (UniqueConstraint("rule_version", name="uq_metadata_scoring_versions_rule_version"),)
+
+    id: Mapped[str] = pk_column()
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    weights: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    thresholds: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class MetadataCandidate(Base, TimestampMixin):
+    """One generated title/description variation for one page."""
+
+    __tablename__ = "metadata_candidates"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_metadata_candidates_page_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_metadata_candidates_id_workspace_id"),
+        Index("ix_metadata_candidates_site_id_page_id", "site_id", "page_id"),
+        Index("ix_metadata_candidates_site_id_status", "site_id", "status"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    opportunity_id: Mapped[str | None] = mapped_column(String(32))
+    cluster_id: Mapped[str | None] = mapped_column(String(32))
+    generation_job_id: Mapped[str | None] = mapped_column(String(32))
+    strategy: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str] = mapped_column(String(600), nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    score: Mapped[float | None] = mapped_column(Float)
+    score_display: Mapped[int | None] = mapped_column(Integer)
+    score_components: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    hard_failures: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    warnings: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=CANDIDATE_GENERATED, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    content_fingerprint: Mapped[str] = mapped_column(String(40), nullable=False)
+    title_pixel_width_estimate: Mapped[int | None] = mapped_column(Integer)
+    description_pixel_width_estimate: Mapped[int | None] = mapped_column(Integer)
+
+
+class MetadataCandidateValidation(Base):
+    """One validation-rule outcome for one candidate. Explains the score and
+    the hard-failure list field-by-field, for the editor's warning list."""
+
+    __tablename__ = "metadata_candidate_validations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["candidate_id", "workspace_id"], ["metadata_candidates.id", "metadata_candidates.workspace_id"],
+            ondelete="CASCADE", name="fk_metadata_candidate_validations_candidate_id_workspace_id",
+        ),
+        Index("ix_metadata_candidate_validations_candidate_id", "candidate_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    candidate_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    rule_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False)  # hard_failure | warning | info
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class OptimisationRecommendation(Base, TimestampMixin):
+    """The reviewable unit: an accepted Phase 3 opportunity transformed into
+    an actionable metadata change, carrying the full Detected -> ... ->
+    Retained/Rollback lifecycle. Dedupe (one active recommendation per page)
+    is enforced at the application layer, not a DB constraint — see
+    docs/METADATA_ENGINE.md for why a portable partial-unique-index was not
+    used."""
+
+    __tablename__ = "optimisation_recommendations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_optimisation_recommendations_page_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_optimisation_recommendations_id_workspace_id"),
+        Index("ix_optimisation_recommendations_site_id_status", "site_id", "status"),
+        Index("ix_optimisation_recommendations_site_id_page_id", "site_id", "page_id"),
+        CheckConstraint(
+            "status in ('detected','candidate_generated','validated','under_review','approved',"
+            "'scheduled','published','measuring','retained','rollback','rejected','cancelled',"
+            "'failed','superseded')",
+            name="status_valid",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    opportunity_id: Mapped[str | None] = mapped_column(String(32))
+    cluster_id: Mapped[str | None] = mapped_column(String(32))
+    selected_candidate_id: Mapped[str | None] = mapped_column(String(32))
+    alternative_candidate_ids: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    existing_title: Mapped[str | None] = mapped_column(String(300))
+    existing_description: Mapped[str | None] = mapped_column(String(600))
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    business_relevance: Mapped[float | None] = mapped_column(Float)
+    expected_opportunity: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    supporting_data: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    quality_score: Mapped[float | None] = mapped_column(Float)
+    risk_assessment: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    recommended_duration_days: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=RECOMMENDATION_DETECTED, nullable=False)
+    status_note: Mapped[str | None] = mapped_column(Text)
+    status_changed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    status_changed_by_id: Mapped[str | None] = mapped_column(String(32))
+    revalidated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revalidation_passed: Mapped[bool | None] = mapped_column(Boolean)
+    deployment_version_id: Mapped[str | None] = mapped_column(String(32))
+    experiment_id: Mapped[str | None] = mapped_column(String(32))
+    rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    generation_job_id: Mapped[str | None] = mapped_column(String(32))
+    scheduled_for: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class OptimisationApproval(Base):
+    """Structured, per-recommendation state-transition history — the data the
+    Approval Queue reads. Distinct from the workspace-wide ``audit_events``,
+    which also records this action but is not convenient to query per
+    recommendation only."""
+
+    __tablename__ = "optimisation_approvals"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["recommendation_id", "workspace_id"],
+            ["optimisation_recommendations.id", "optimisation_recommendations.workspace_id"],
+            ondelete="CASCADE", name="fk_optimisation_approvals_recommendation_id_workspace_id",
+        ),
+        Index("ix_optimisation_approvals_recommendation_id", "recommendation_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    recommendation_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(String(32))
+    action: Mapped[str] = mapped_column(String(30), nullable=False)
+    previous_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    new_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)

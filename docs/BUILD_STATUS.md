@@ -1,6 +1,8 @@
 # RankSEO — build status
 
-Last updated: 2026-12-06 (second session). Branch: `feat/batch-1-phases-1-3`.
+Last updated: 2026-12-07 (third session — Batch 2 Phase 4). Branch:
+`feat/batch-2-phases-4-6` (branched from `feat/batch-1-phases-1-3`, PR #1,
+which is still open/unmerged).
 
 This file is the resume point for the next coding agent. It records what is
 **actually built and verified**, what is partial, and what has not been started.
@@ -16,13 +18,66 @@ observed in this session.
 | 1 | Phase 1 — Platform foundation | **Done** (backend + UI), see gaps below |
 | 1 | Phase 2 — Crawling & search data | **Done** (backend + UI), live OAuth untested |
 | 1 | Phase 3 — Keyword & opportunity intelligence | **Done** (backend + UI) |
-| 2 | Phase 4 — Adaptive metadata engine | **Not started** |
-| 2 | Phase 5 — Publishing connector | **Not started** |
-| 2 | Phase 6 — Experimentation & learning | **Not started** |
+| 2 | Phase 4 — Adaptive metadata engine | **Done** (backend + UI), see below |
+| 2 | Phase 5 — Publishing connector | In progress this session |
+| 2 | Phase 6 — Experimentation & learning | Not yet started this session |
 
-A Batch 2 brief (Phases 4–6) was received mid-session. It was **not** started:
-its own Step 0 requires a working, committed Batch 1, which is what this branch
-delivers. See "Batch 2 handoff" at the end.
+## Batch 2 — Phase 4 (this session)
+
+**Branch**: `feat/batch-2-phases-4-6`, created from `feat/batch-1-phases-1-3`
+(not from `main`, which is still just the original `CLAUDE.md`).
+
+**Baseline before starting**: 491 backend tests passed, ruff clean, zero
+migration drift (re-verified at the start of this session before any new
+code was written, per the Step 0 audit instruction).
+
+**What was built**: `rankseo/optimisation/` (profile, generator, validation,
+scoring, recommendations), 6 new tables + 1 clean Alembic migration
+(`b9837c5c585e`, verified zero-drift), 11 new API routes
+(`rankseo/api/optimisation.py`), the `metadata_generation` background job, and
+a full `/optimisation` screen (overview, recommendation review drawer with
+approximate desktop/mobile SERP previews, bulk-generation dialog, read-only
+business-rules view). Full design in `docs/METADATA_ENGINE.md`.
+
+**Tests added this session**: 29 pure-unit tests
+(`test_metadata_engine.py` — generator diversity, every hard-validation rule
+including the London case, scoring renormalisation) + 24 database/API tests
+(`test_optimisation_engine.py` — generation against the real seeded demo
+fixtures, the full state machine including invalid-transition and
+terminal-state refusal, revalidation-after-business-change, bulk-target
+resolution, the background job via `drain()`, and cross-tenant IDOR checks
+mirroring Batch 1's pattern). **Total: 544 backend tests pass**, ruff clean,
+`npx tsc --noEmit` clean, `npx vitest run` 22/22, `next build` succeeds for
+all 12 routes (`/optimisation` added).
+
+**The critical acceptance test**: `test_no_generated_recommendation_ever_mentions_london`
+generates real recommendations for every accepted opportunity on the seeded
+UK accommodation fixture (the same fixture where London has the highest
+observed demand on the site) and asserts the word "london" appears in zero
+generated candidates. A second test (`test_a_london_candidate_would_be_hard_rejected_if_ever_produced`)
+confirms the backstop still works even if a future change caused a
+London-naming draft to be generated in the first place.
+
+**Two real bugs found and fixed while testing** (not just test-script bugs):
+1. `profile.py` compared a timezone-aware `last_crawled_at` against a naive
+   `datetime.combine(...)` for a page with search data but no crawl yet —
+   crashed with `TypeError: can't compare offset-naive and offset-aware
+   datetimes`. Fixed by making the comparison UTC-aware throughout.
+2. The state machine had no `approved → failed` transition, so
+   `revalidate_before_publish` (required by the build contract: "If page
+   content or business facts change after approval, revalidate... before
+   publication") would itself have raised `TransitionError` the first time a
+   revalidation failed on a recommendation that was approved but not yet
+   scheduled. Added the missing transition.
+
+**One design bug found via a written test and fixed in the generator
+itself**: the original cap-to-5-candidates logic walked strategies in
+declaration order and silently dropped anything past the 5th without
+recording why, and two strategies with the same title but different
+descriptions could both survive (identical titles defeat diversity even
+when descriptions differ). Fixed with priority-ordered selection (verified
+offer > CTR opportunity > geographic > ... > brand-led) plus an explicit
+title-identity check, both now covered by dedicated tests.
 
 ---
 

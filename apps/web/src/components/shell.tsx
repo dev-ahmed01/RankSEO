@@ -30,7 +30,7 @@ const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
   {
     title: "Optimise",
     items: [
-      { href: "/optimisation", label: "Optimisation", planned: true, description: "Batch 2" },
+      { href: "/optimisation", label: "Optimisation" },
       { href: "/experiments", label: "Experiments", planned: true, description: "Batch 2" },
       { href: "/learning", label: "Learning Intelligence", planned: true, description: "Batch 2" },
     ],
