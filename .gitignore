@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.db
+*.db-wal
+*.db-shm
+
+# Node
+node_modules/
+.next/
+.playwright-mcp/
+
+# Local config
+.env
+.env.local

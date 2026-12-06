@@ -1,0 +1,676 @@
+"""Request and response schemas, with one consistent error and page envelope."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Generic, Literal, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+T = TypeVar("T")
+
+
+class ApiModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True, extra="forbid")
+
+
+# ------------------------------------------------------------------ envelopes
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    field: str | None = None
+    hint: str | None = None
+
+
+class ErrorResponse(BaseModel):
+    """Every non-2xx response from /api/v1 uses this shape."""
+
+    error: ErrorDetail
+    request_id: str | None = None
+
+
+class PageMeta(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    sort: str | None = None
+    order: Literal["asc", "desc"] | None = None
+
+
+class Paginated(BaseModel, Generic[T]):
+    items: list[T]
+    meta: PageMeta
+
+
+class DataProvenance(BaseModel):
+    """Attached to every analytics payload so the UI can label its source."""
+
+    source: str
+    is_demo_data: bool
+    grain: str | None = None
+    period_start: date | None = None
+    period_end: date | None = None
+    final_through: date | None = None
+    rows: int | None = None
+    caveats: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------- auth
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class RegisterOwnerRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=12, max_length=256)
+    full_name: str | None = Field(default=None, max_length=200)
+    workspace_name: str = Field(min_length=2, max_length=200)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=256)
+
+
+class UserOut(ApiModel):
+    id: str
+    email: str
+    full_name: str | None
+    is_platform_admin: bool
+    last_login_at: datetime | None
+
+
+class MembershipOut(ApiModel):
+    id: str
+    workspace_id: str
+    user_id: str
+    role: str
+    created_at: datetime
+    user_email: str | None = None
+    user_name: str | None = None
+    # Returned exactly once, when an owner adds a member and lets RankSEO
+    # generate the first password. Never stored in plaintext, never logged.
+    initial_password: str | None = None
+
+
+class WorkspaceOut(ApiModel):
+    id: str
+    name: str
+    slug: str
+    kind: str
+    created_at: datetime
+    role: str | None = None
+    site_count: int | None = None
+
+
+class SessionOut(BaseModel):
+    user: UserOut
+    workspaces: list[WorkspaceOut]
+    csrf_token: str
+    expires_at: datetime
+
+
+class InviteMemberRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    role: Literal["owner", "editor", "viewer"]
+    full_name: str | None = Field(default=None, max_length=200)
+    initial_password: str | None = Field(default=None, min_length=12, max_length=256)
+
+
+class UpdateMemberRequest(BaseModel):
+    role: Literal["owner", "editor", "viewer"]
+
+
+class CreateWorkspaceRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    kind: Literal["live", "demo"] = "live"
+
+
+# --------------------------------------------------------------------- sites
+class CreateSiteRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    url_prefix: str = Field(min_length=8, max_length=500)
+    property_kind: Literal["url_prefix", "domain"] = "url_prefix"
+    authorisation_confirmed: bool = False
+    gsc_property_id: str | None = Field(default=None, max_length=300)
+
+    @field_validator("url_prefix")
+    @classmethod
+    def _must_be_https(cls, value: str) -> str:
+        lowered = value.strip().lower()
+        if not lowered.startswith(("https://", "http://")):
+            raise ValueError("Enter a full URL starting with https://")
+        return value.strip()
+
+
+class UpdateSiteRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    authorisation_confirmed: bool | None = None
+    gsc_property_id: str | None = Field(default=None, max_length=300)
+    crawl_max_pages: int | None = Field(default=None, ge=1, le=20000)
+    crawl_requests_per_second: float | None = Field(default=None, ge=0.1, le=10.0)
+
+
+class SiteOut(ApiModel):
+    id: str
+    workspace_id: str
+    name: str
+    origin: str
+    url_prefix: str
+    property_kind: str
+    is_verified: bool
+    verified_at: datetime | None
+    verification_method: str | None
+    authorisation_confirmed: bool
+    is_fixture_origin: bool
+    gsc_property_id: str | None
+    crawl_max_pages: int | None
+    crawl_requests_per_second: float | None
+    created_at: datetime
+    page_count: int | None = None
+    last_crawl_at: datetime | None = None
+    has_search_data: bool | None = None
+
+
+class BusinessProfileIn(BaseModel):
+    business_name: str = Field(min_length=1, max_length=200)
+    category: str | None = Field(default=None, max_length=120)
+    locale: str = Field(default="en-GB", max_length=20)
+    brand_terms: list[str] = Field(default_factory=list, max_length=50)
+    served_countries: list[str] = Field(default_factory=list, max_length=100)
+    served_cities: list[str] = Field(default_factory=list, max_length=300)
+    served_services: list[str] = Field(default_factory=list, max_length=300)
+    excluded_locations: list[str] = Field(default_factory=list, max_length=300)
+    excluded_services: list[str] = Field(default_factory=list, max_length=300)
+    synonyms: dict[str, list[str]] = Field(default_factory=dict)
+    brand_constraints: str | None = Field(default=None, max_length=4000)
+    conversion_goals: list[str] = Field(default_factory=list, max_length=50)
+    scoring_settings: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator(
+        "brand_terms", "served_countries", "served_cities", "served_services",
+        "excluded_locations", "excluded_services", "conversion_goals",
+        mode="before",
+    )
+    @classmethod
+    def _clean_list(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = [part for part in value.split(",")]
+        if isinstance(value, list):
+            return [str(item).strip()[:120] for item in value if str(item).strip()]
+        return value
+
+
+class BusinessProfileOut(ApiModel):
+    id: str
+    site_id: str
+    business_name: str
+    category: str | None
+    locale: str
+    brand_terms: list[str]
+    served_countries: list[str]
+    served_cities: list[str]
+    served_services: list[str]
+    excluded_locations: list[str]
+    excluded_services: list[str]
+    synonyms: dict[str, Any]
+    brand_constraints: str | None
+    conversion_goals: list[str]
+    scoring_settings: dict[str, Any]
+    updated_at: datetime
+
+
+class VerificationStartRequest(BaseModel):
+    method: Literal["well_known", "dns_txt", "google_property"]
+    authorisation_confirmed: bool = False
+
+
+class VerificationInstructionsOut(BaseModel):
+    method: str
+    token: str
+    expected_value: str
+    location: str
+    instructions: str
+    expires_at: str
+    status: str
+    last_error: str | None = None
+
+
+class VerificationCheckOut(BaseModel):
+    verified: bool
+    method: str
+    detail: str
+    job_id: str | None = None
+
+
+# -------------------------------------------------------------------- crawls
+class StartCrawlRequest(BaseModel):
+    max_pages: int | None = Field(default=None, ge=1, le=20000)
+    max_depth: int | None = Field(default=None, ge=1, le=20)
+    requests_per_second: float | None = Field(default=None, ge=0.1, le=10.0)
+
+
+class CrawlRunOut(ApiModel):
+    id: str
+    site_id: str
+    status: str
+    trigger: str
+    max_pages: int
+    max_depth: int
+    requests_per_second: float
+    pages_discovered: int
+    pages_fetched: int
+    pages_failed: int
+    pages_blocked: int
+    issues_summary: dict[str, Any]
+    error: str | None
+    started_at: datetime
+    finished_at: datetime | None
+    data_source: str
+    job_run_id: str | None
+    job_progress: float | None = None
+    job_message: str | None = None
+
+
+# --------------------------------------------------------------------- pages
+class PageOut(ApiModel):
+    id: str
+    site_id: str
+    url: str
+    url_path: str
+    final_url: str | None
+    status_code: int | None
+    response_time_ms: int | None
+    title: str | None
+    meta_description: str | None
+    h1: str | None
+    canonical_url: str | None
+    robots_meta: str | None
+    x_robots_tag: str | None
+    word_count: int | None
+    internal_link_count: int
+    inbound_internal_links: int
+    has_json_ld: bool
+    json_ld_valid: bool | None
+    json_ld_types: list[str]
+    crawl_eligible: bool
+    crawl_block_reason: str | None
+    inferred_indexable: bool | None
+    indexability_reasons: list[str]
+    google_index_status: str
+    is_canonical_self: bool | None
+    issues: list[str]
+    depth: int
+    discovered_via: str | None
+    first_seen_at: datetime
+    last_crawled_at: datetime | None
+    is_active: bool
+    data_source: str
+    clicks_28d: int | None = None
+    impressions_28d: int | None = None
+    ctr_28d: float | None = None
+    avg_position_28d: float | None = None
+
+
+class PageSnapshotOut(ApiModel):
+    id: str
+    page_id: str
+    crawl_run_id: str
+    captured_at: datetime
+    status_code: int | None
+    response_time_ms: int | None
+    title: str | None
+    meta_description: str | None
+    h1: str | None
+    canonical_url: str | None
+    robots_meta: str | None
+    word_count: int | None
+    content_fingerprint: str | None
+    issues: list[str]
+    inferred_indexable: bool | None
+    indexability_reasons: list[str]
+    data_source: str
+
+
+class PageDetailOut(BaseModel):
+    page: PageOut
+    snapshots: list[PageSnapshotOut]
+    headings: dict[str, Any]
+    visible_text_excerpt: str | None
+    redirect_chain: list[str]
+    top_queries: list[dict[str, Any]]
+    provenance: DataProvenance
+
+
+# -------------------------------------------------------------------- search
+class SearchAnalyticsQuery(BaseModel):
+    start_date: date | None = None
+    end_date: date | None = None
+    compare: bool = True
+    window_days: int = Field(default=28, ge=1, le=180)
+    dimension: Literal["date", "page", "query", "device", "country"] = "date"
+    source: str | None = None
+    limit: int = Field(default=50, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
+    search: str | None = Field(default=None, max_length=200)
+
+
+class MetricBlock(BaseModel):
+    clicks: int
+    impressions: int
+    ctr: float | None
+    avg_position: float | None
+    days_covered: int | None = None
+
+
+class MetricComparison(BaseModel):
+    current: MetricBlock
+    prior: MetricBlock | None = None
+    clicks_change: float | None = None
+    impressions_change: float | None = None
+    ctr_change_pp: float | None = None
+    position_change: float | None = None
+
+
+class TimeseriesPoint(BaseModel):
+    date: date
+    clicks: int
+    impressions: int
+    ctr: float | None
+    avg_position: float | None
+    is_final: bool
+
+
+class SearchAnalyticsOut(BaseModel):
+    totals: MetricComparison
+    timeseries: list[TimeseriesPoint]
+    rows: list[dict[str, Any]]
+    meta: PageMeta
+    provenance: DataProvenance
+    windows: dict[str, Any]
+
+
+class ImportPreviewOut(BaseModel):
+    shape: str
+    grain: str
+    dimensions: list[str]
+    rows_received: int
+    rows_accepted: int
+    rows_rejected: int
+    rejections: dict[str, int]
+    rejection_samples: list[dict[str, Any]]
+    preview: list[dict[str, Any]]
+    detected_columns: dict[str, str]
+    period_start: date | None
+    period_end: date | None
+    notes: list[str]
+    staging_token: str | None = None
+
+
+class SearchImportOut(ApiModel):
+    id: str
+    site_id: str
+    source: str
+    grain: str
+    status: str
+    filename: str | None
+    property_id: str | None
+    period_start: date | None
+    period_end: date | None
+    rows_received: int
+    rows_accepted: int
+    rows_rejected: int
+    rows_duplicate: int
+    is_aggregate_period: bool
+    coverage_notes: str | None
+    rejection_report: dict[str, Any]
+    created_at: datetime
+    finished_at: datetime | None
+
+
+# -------------------------------------------------------------- integrations
+class IntegrationStatusOut(BaseModel):
+    provider: str
+    configured: bool
+    status: str
+    external_account: str | None
+    scopes: list[str]
+    available_properties: list[str]
+    connected_at: datetime | None
+    last_sync_at: datetime | None
+    last_error: str | None
+    coverage: list[dict[str, Any]] = Field(default_factory=list)
+    setup_hint: str | None = None
+
+
+class GoogleAuthorizeOut(BaseModel):
+    authorize_url: str
+
+
+class SelectPropertyRequest(BaseModel):
+    site_id: str
+    property_id: str = Field(min_length=1, max_length=300)
+
+
+class SyncRequest(BaseModel):
+    backfill_days: int | None = Field(default=None, ge=1, le=490)
+    start_date: date | None = None
+
+
+# ------------------------------------------------------------- intelligence
+class ClusterOut(ApiModel):
+    id: str
+    site_id: str
+    cluster_key: str
+    label: str
+    intent: str
+    intent_confidence: float
+    is_branded: bool | None
+    head_terms: list[str]
+    geo_terms: list[str]
+    service_terms: list[str]
+    query_count: int
+    clicks: int
+    impressions: int
+    ctr: float | None
+    avg_position: float | None
+    is_excluded: bool
+    exclusion_reasons: list[str]
+    window_start: date | None
+    window_end: date | None
+    rule_version: str
+    data_source: str
+
+
+class ClusterMemberOut(ApiModel):
+    id: str
+    query: str
+    query_normalised: str
+    similarity: float
+    clicks: int
+    impressions: int
+    assignment: str
+
+
+class ClusterDetailOut(BaseModel):
+    cluster: ClusterOut
+    members: list[ClusterMemberOut]
+    pages: list[dict[str, Any]]
+    provenance: DataProvenance
+
+
+class OpportunityOut(ApiModel):
+    id: str
+    site_id: str
+    type: str
+    kind: str
+    status: str
+    title: str
+    page_id: str | None
+    page_url: str | None
+    cluster_id: str | None
+    cluster_label: str | None
+    recommended_action: str
+    recommendation_detail: str | None
+    reason_codes: list[str]
+    explanation: str
+    score: float | None
+    score_display: int | None
+    is_provisional: bool
+    confidence: str
+    clicks: int
+    impressions: int
+    ctr: float | None
+    avg_position: float | None
+    baseline_ctr: float | None
+    baseline_sample: int | None
+    incremental_clicks_estimate: float | None
+    trend_change_pct: float | None
+    requires_review: bool
+    is_excluded: bool
+    exclusion_reasons: list[str]
+    status_note: str | None
+    status_changed_at: datetime | None
+    owner_user_id: str | None
+    reopen_count: int
+    rule_version: str
+    window_start: date | None
+    window_end: date | None
+    data_source: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class OpportunityEvidenceOut(ApiModel):
+    id: str
+    kind: str
+    label: str
+    value: dict[str, Any]
+    source: str
+    observed_from: date | None
+    observed_to: date | None
+    created_at: datetime
+
+
+class OpportunityDetailOut(BaseModel):
+    opportunity: OpportunityOut
+    evidence: list[OpportunityEvidenceOut]
+    score_components: dict[str, Any]
+    coverage: dict[str, Any]
+    page: PageOut | None
+    cluster: ClusterOut | None
+    provenance: DataProvenance
+
+
+class UpdateOpportunityRequest(BaseModel):
+    status: Literal["new", "reviewing", "accepted", "dismissed", "deferred"]
+    note: str | None = Field(default=None, max_length=2000)
+    owner_user_id: str | None = None
+
+
+class BulkUpdateOpportunityRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    status: Literal["new", "reviewing", "accepted", "dismissed", "deferred"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class OpportunityRunOut(ApiModel):
+    id: str
+    site_id: str
+    status: str
+    trigger: str
+    rule_version: str
+    weights: dict[str, Any]
+    window_days: int
+    current_window_start: date | None
+    current_window_end: date | None
+    prior_window_start: date | None
+    prior_window_end: date | None
+    clusters_built: int
+    opportunities_created: int
+    opportunities_updated: int
+    opportunities_closed: int
+    excluded_count: int
+    coverage: dict[str, Any]
+    data_source: str
+    error: str | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+class ExcludedQueryOut(ApiModel):
+    id: str
+    query: str
+    cluster_label: str | None
+    impressions: int
+    clicks: int
+    reasons: list[str]
+    matched_terms: list[str]
+    created_at: datetime
+
+
+# ---------------------------------------------------------------- jobs/audit
+class JobOut(ApiModel):
+    id: str
+    workspace_id: str
+    site_id: str | None
+    kind: str
+    status: str
+    progress: float
+    progress_message: str | None
+    attempts: int
+    max_attempts: int
+    error: str | None
+    result: dict[str, Any]
+    queued_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    cancel_requested_at: datetime | None
+
+
+class AuditEventOut(ApiModel):
+    id: str
+    workspace_id: str | None
+    actor_user_id: str | None
+    actor_email: str | None
+    action: str
+    target_type: str | None
+    target_id: str | None
+    summary: str | None
+    metadata_json: dict[str, Any] = Field(alias="metadata_json")
+    created_at: datetime
+
+
+# ------------------------------------------------------------------ overview
+class OverviewCard(BaseModel):
+    key: str
+    label: str
+    value: float | int | None
+    unit: str | None = None
+    change: float | None = None
+    change_unit: str | None = None
+    note: str | None = None
+
+
+class OverviewOut(BaseModel):
+    site: SiteOut
+    cards: list[OverviewCard]
+    timeseries: list[TimeseriesPoint]
+    top_pages: list[dict[str, Any]]
+    top_queries: list[dict[str, Any]]
+    opportunity_summary: dict[str, Any]
+    crawl_summary: dict[str, Any]
+    provenance: DataProvenance
+    windows: dict[str, Any]
+
+
+class HealthOut(BaseModel):
+    status: str
+    version: str
+    environment: str
+    database: str
+    migrations_applied: bool | None = None
+    worker_queue: dict[str, int] | None = None
+    checks: dict[str, Any] = Field(default_factory=dict)

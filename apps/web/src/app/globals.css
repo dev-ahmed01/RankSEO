@@ -1,0 +1,282 @@
+@import "tailwindcss";
+
+/*
+ * RankSEO design system
+ * ---------------------
+ * A restrained, neutral canvas with exactly one accent colour. No gradients,
+ * no decorative shadows, no oversized cards. Spacing follows a 4/8px rhythm;
+ * every surface, border and text colour is a token so light and dark stay
+ * consistent.
+ */
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.125rem;
+  --text-xl--line-height: 1.625rem;
+  --text-2xl: 1.375rem;
+  --text-2xl--line-height: 1.875rem;
+  --text-3xl: 1.75rem;
+  --text-3xl--line-height: 2.125rem;
+
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-subtle: var(--ink-subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-positive: var(--positive);
+  --color-positive-soft: var(--positive-soft);
+  --color-negative: var(--negative);
+  --color-negative-soft: var(--negative-soft);
+  --color-caution: var(--caution);
+  --color-caution-soft: var(--caution-soft);
+  --color-neutral-chip: var(--neutral-chip);
+}
+
+:root {
+  --canvas: #fbfbfc;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-sunken: #f4f5f7;
+  --hover: #f2f3f5;
+  --line: #e6e8ec;
+  --line-strong: #d2d6dd;
+  --ink: #15181d;
+  --ink-muted: #5b6372;
+  --ink-subtle: #868e9e;
+
+  /* The single accent. Everything interactive uses this and nothing else. */
+  --accent: #1f5fd6;
+  --accent-hover: #1a52ba;
+  --accent-soft: #eaf1fd;
+  --accent-ink: #1a4ba8;
+
+  --positive: #157a4a;
+  --positive-soft: #e7f5ee;
+  --negative: #ad2a31;
+  --negative-soft: #fcecec;
+  --caution: #8a5a0b;
+  --caution-soft: #fdf3e2;
+  --neutral-chip: #eef0f3;
+
+  --shadow-pop: 0 1px 2px rgb(16 20 27 / 0.06), 0 8px 24px -8px rgb(16 20 27 / 0.12);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas: #0c0e12;
+    --surface: #12151a;
+    --surface-raised: #171b21;
+    --surface-sunken: #0f1216;
+    --hover: #1b1f26;
+    --line: #23282f;
+    --line-strong: #323841;
+    --ink: #eef0f3;
+    --ink-muted: #9aa3b1;
+    --ink-subtle: #6e7784;
+
+    --accent: #5b94f0;
+    --accent-hover: #74a5f4;
+    --accent-soft: #15223a;
+    --accent-ink: #a9c6fa;
+
+    --positive: #4bbd85;
+    --positive-soft: #10251b;
+    --negative: #ef7b80;
+    --negative-soft: #2a1618;
+    --caution: #d8a447;
+    --caution-soft: #2a2114;
+    --neutral-chip: #1d2228;
+
+    --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px -8px rgb(0 0 0 / 0.6);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --canvas: #0c0e12;
+  --surface: #12151a;
+  --surface-raised: #171b21;
+  --surface-sunken: #0f1216;
+  --hover: #1b1f26;
+  --line: #23282f;
+  --line-strong: #323841;
+  --ink: #eef0f3;
+  --ink-muted: #9aa3b1;
+  --ink-subtle: #6e7784;
+  --accent: #5b94f0;
+  --accent-hover: #74a5f4;
+  --accent-soft: #15223a;
+  --accent-ink: #a9c6fa;
+  --positive: #4bbd85;
+  --positive-soft: #10251b;
+  --negative: #ef7b80;
+  --negative-soft: #2a1618;
+  --caution: #d8a447;
+  --caution-soft: #2a2114;
+  --neutral-chip: #1d2228;
+  --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px -8px rgb(0 0 0 / 0.6);
+  color-scheme: dark;
+}
+
+* {
+  border-color: var(--line);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--text-base--line-height);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-variant-numeric: tabular-nums;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  letter-spacing: -0.012em;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* One visible focus treatment everywhere, so keyboard users are never lost. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+/* Scrollbars: thin and neutral, never a feature. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--line-strong);
+  border-radius: 9999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+@utility skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 0.5rem 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  &:focus {
+    left: 0.5rem;
+    top: 0.5rem;
+  }
+}
+
+@utility shadow-pop {
+  box-shadow: var(--shadow-pop);
+}
+
+@keyframes rankseo-shimmer {
+  0% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+
+@utility skeleton {
+  background-color: var(--surface-sunken);
+  border-radius: var(--radius-sm);
+  animation: rankseo-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes rankseo-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@utility fade-in {
+  animation: rankseo-fade-in 140ms ease-out;
+}
+
+@keyframes rankseo-drawer-in {
+  from {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@utility drawer-in {
+  animation: rankseo-drawer-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

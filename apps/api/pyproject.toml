@@ -1,0 +1,25 @@
+[project]
+name = "rankseo-api"
+version = "0.1.0"
+description = "RankSEO API, worker and intelligence engine"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi==0.165.2", "uvicorn[standard]==0.55.0", "SQLAlchemy==2.1.10", "alembic==1.20.1",
+  "pydantic==2.14.4", "pydantic-settings==2.16.4", "argon2-cffi==25.1.0", "httpx==0.29.0",
+  "beautifulsoup4==4.15.0", "lxml==6.2.1", "defusedxml==0.7.1", "cryptography==51.0.1",
+  "psycopg[binary]==3.3.9", "python-multipart==0.0.34",
+]
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "ruff"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501", "B008"]
