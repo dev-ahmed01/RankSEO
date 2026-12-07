@@ -1033,3 +1033,62 @@ export interface TechnicalHealth {
   rule_version: string;
   history: { created_at: string; overall_score: number | null }[];
 }
+
+// -------------------------------------------------------- Phase 8: content intelligence
+export type ContentGapStatus = "new" | "reviewing" | "drafted" | "dismissed";
+
+export interface ContentGapBrief {
+  id: string;
+  site_id: string;
+  page_id: string;
+  page_url: string;
+  cluster_id: string;
+  cluster_label: string;
+  intent: string;
+  title: string;
+  existing_coverage_summary: string;
+  coverage_score: number;
+  missing_terms: string[];
+  missing_questions: string[];
+  suggested_headings: string[];
+  relevant_business_facts: string[];
+  suggested_internal_link_page_ids: string[];
+  priority: number;
+  confidence: string;
+  evidence: Record<string, unknown>;
+  status: ContentGapStatus;
+  status_note: string | null;
+  rule_version: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type LinkRecommendationStatus = "new" | "reviewing" | "accepted" | "dismissed";
+
+export interface InternalLinkRecommendation {
+  id: string;
+  site_id: string;
+  source_page_id: string;
+  source_page_url: string;
+  destination_page_id: string;
+  destination_page_url: string;
+  suggested_anchor_text: string;
+  reason: string;
+  topic_similarity: number;
+  business_relevance: number;
+  estimated_benefit: number;
+  confidence: string;
+  existing_link_status: string;
+  status: LinkRecommendationStatus;
+  status_note: string | null;
+  rule_version: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LinkGraphStats {
+  page_count: number;
+  orphan_candidates: number;
+  avg_inbound_links: number;
+  max_depth: number;
+}

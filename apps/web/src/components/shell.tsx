@@ -26,6 +26,8 @@ const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
       { href: "/search", label: "Search Intelligence" },
       { href: "/opportunities", label: "Opportunities" },
       { href: "/technical", label: "Technical SEO" },
+      { href: "/content", label: "Content Intelligence" },
+      { href: "/linking", label: "Internal Linking" },
     ],
   },
   {

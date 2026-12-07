@@ -761,6 +761,44 @@ def technical_audit(context: JobContext) -> dict[str, Any]:
     }
 
 
+JOB_CONTENT_INTELLIGENCE = "content_intelligence"
+
+
+@register(JOB_CONTENT_INTELLIGENCE)
+def content_intelligence(context: JobContext) -> dict[str, Any]:
+    """Phase 8: content gaps, content decay, and internal linking
+    recommendations, run as one job over the existing crawl/search
+    inventory - no new network calls.
+    """
+    from .content.engine import run_content_intelligence
+
+    site = _require_site(context)
+    session = context.session
+    outcome = run_content_intelligence(session, site=site, trigger=context.payload.get("trigger", "manual"))
+    record_audit(
+        session,
+        workspace_id=site.workspace_id,
+        **_job_actor(context),
+        action="content_intelligence.completed",
+        target_type="site",
+        target_id=site.id,
+        summary=(
+            f"Gaps: {outcome.gaps.created} new; decay: {outcome.decay.created} new, {outcome.decay.closed} closed; "
+            f"linking: {outcome.linking.created} new"
+        ),
+    )
+    session.commit()
+    return {
+        "gaps_created": outcome.gaps.created,
+        "gaps_updated": outcome.gaps.updated,
+        "gaps_skipped_excluded": outcome.gaps.skipped_excluded,
+        "decay_created": outcome.decay.created,
+        "decay_closed": outcome.decay.closed,
+        "linking_created": outcome.linking.created,
+        "linking_graph_stats": outcome.linking.graph_stats.__dict__,
+    }
+
+
 @register(JOB_EXPERIMENT_SWEEP)
 def experiment_sweep(context: JobContext) -> dict[str, Any]:
     """Re-evaluates every not-yet-decided experiment for a site: those whose
@@ -814,10 +852,12 @@ ALL_JOB_KINDS = (
     JOB_METADATA_GENERATION,
     JOB_EXPERIMENT_SWEEP,
     JOB_TECHNICAL_AUDIT,
+    JOB_CONTENT_INTELLIGENCE,
 )
 
 __all__ = [
     "ALL_JOB_KINDS",
+    "JOB_CONTENT_INTELLIGENCE",
     "JOB_CSV_IMPORT",
     "JOB_EXPERIMENT_SWEEP",
     "JOB_GSC_SYNC",
@@ -826,6 +866,7 @@ __all__ = [
     "JOB_SITE_CRAWL",
     "JOB_SITE_VERIFY",
     "JOB_TECHNICAL_AUDIT",
+    "content_intelligence",
     "csv_import",
     "experiment_sweep",
     "gsc_sync",

@@ -1162,3 +1162,68 @@ class TechnicalHealthOut(BaseModel):
     is_provisional: bool
     rule_version: str
     history: list[dict[str, Any]] = Field(default_factory=list)
+
+
+# ---------------------------------------------------- Phase 8: content intelligence
+class ContentGapBriefOut(ApiModel):
+    id: str
+    site_id: str
+    page_id: str
+    page_url: str
+    cluster_id: str
+    cluster_label: str
+    intent: str
+    title: str
+    existing_coverage_summary: str
+    coverage_score: float
+    missing_terms: list[str]
+    missing_questions: list[str]
+    suggested_headings: list[str]
+    relevant_business_facts: list[str]
+    suggested_internal_link_page_ids: list[str]
+    priority: float
+    confidence: str
+    evidence: dict[str, Any]
+    status: str
+    status_note: str | None
+    rule_version: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class UpdateContentGapBriefRequest(BaseModel):
+    status: Literal["new", "reviewing", "drafted", "dismissed"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class InternalLinkRecommendationOut(ApiModel):
+    id: str
+    site_id: str
+    source_page_id: str
+    source_page_url: str
+    destination_page_id: str
+    destination_page_url: str
+    suggested_anchor_text: str
+    reason: str
+    topic_similarity: float
+    business_relevance: float
+    estimated_benefit: float
+    confidence: str
+    existing_link_status: str
+    status: str
+    status_note: str | None
+    rule_version: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class UpdateLinkRecommendationRequest(BaseModel):
+    status: Literal["new", "reviewing", "accepted", "dismissed"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class LinkGraphStatsOut(BaseModel):
+    page_count: int
+    orphan_candidates: int
+    avg_inbound_links: float
+    max_depth: int

@@ -1773,3 +1773,88 @@ class TechnicalHealthSnapshot(Base):
     category_scores: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# ------------------------------------------------- Phase 8: content intelligence
+# Content decay and cannibalisation deliberately reuse the existing
+# Opportunity/OpportunityEvidence tables (type="content_decay", kind=
+# "diagnosis") rather than new tables - cannibalisation was already built
+# in Phase 3 (TYPE_CANNIBALISATION) and decay fits the same review-required,
+# scored-or-not, deduped-by-key shape exactly. ContentGapBrief and
+# InternalLinkRecommendation get their own tables because their structured
+# fields (missing questions, suggested headings, anchor text, placement)
+# have no equivalent on Opportunity.
+CONTENT_GAP_STATES = ("new", "reviewing", "drafted", "dismissed")
+LINK_RECOMMENDATION_STATES = ("new", "reviewing", "accepted", "dismissed")
+
+
+class ContentGapBrief(Base, TimestampMixin):
+    __tablename__ = "content_gap_briefs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_content_gap_briefs_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "dedupe_key", name="uq_content_gap_briefs_site_id_dedupe_key"),
+        Index("ix_content_gap_briefs_site_id_status", "site_id", "status"),
+        Index("ix_content_gap_briefs_site_id_priority", "site_id", "priority"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    cluster_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    cluster_label: Mapped[str] = mapped_column(String(300), nullable=False)
+    intent: Mapped[str] = mapped_column(String(20), default="unknown", nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    existing_coverage_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    coverage_score: Mapped[float] = mapped_column(Float, nullable=False)
+    missing_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    missing_questions: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    suggested_headings: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    relevant_business_facts: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    suggested_internal_link_page_ids: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    priority: Mapped[float] = mapped_column(Float, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="new", nullable=False)
+    status_note: Mapped[str | None] = mapped_column(Text)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    last_evaluated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class InternalLinkRecommendation(Base, TimestampMixin):
+    __tablename__ = "internal_link_recommendations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_internal_link_recommendations_site_id_workspace_id",
+        ),
+        UniqueConstraint(
+            "site_id", "source_page_id", "destination_page_id",
+            name="uq_internal_link_recommendations_site_source_destination",
+        ),
+        Index("ix_internal_link_recommendations_site_id_status", "site_id", "status"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_page_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    destination_page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    destination_page_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    suggested_anchor_text: Mapped[str] = mapped_column(String(300), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    topic_similarity: Mapped[float] = mapped_column(Float, nullable=False)
+    business_relevance: Mapped[float] = mapped_column(Float, nullable=False)
+    estimated_benefit: Mapped[float] = mapped_column(Float, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    existing_link_status: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="new", nullable=False)
+    status_note: Mapped[str | None] = mapped_column(Text)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    last_evaluated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
