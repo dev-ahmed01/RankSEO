@@ -722,6 +722,43 @@ def metadata_generation(context: JobContext) -> dict[str, Any]:
 
 
 JOB_EXPERIMENT_SWEEP = "experiment_sweep"
+JOB_TECHNICAL_AUDIT = "technical_audit"
+
+
+@register(JOB_TECHNICAL_AUDIT)
+def technical_audit(context: JobContext) -> dict[str, Any]:
+    """Phase 7: runs the technical rule registry over the site's current
+    page inventory. Bounded by construction - it evaluates exactly the
+    pages already in the ``pages`` table, never crawls anything itself.
+    """
+    from .technical.engine import run_technical_audit
+
+    site = _require_site(context)
+    session = context.session
+    outcome = run_technical_audit(
+        session, site=site, trigger=context.payload.get("trigger", "manual"), job_run_id=context.job.id,
+        progress=context.set_progress,
+    )
+    record_audit(
+        session,
+        workspace_id=site.workspace_id,
+        **_job_actor(context),
+        action="technical_audit.completed",
+        target_type="technical_audit_run",
+        target_id=outcome.run.id,
+        summary=(
+            f"{outcome.issues_detected} open issue(s): {outcome.issues_new} new, "
+            f"{outcome.issues_reopened} reopened, {outcome.issues_auto_resolved} auto-resolved"
+        ),
+    )
+    session.commit()
+    return {
+        "run_id": outcome.run.id,
+        "issues_detected": outcome.issues_detected,
+        "issues_new": outcome.issues_new,
+        "issues_reopened": outcome.issues_reopened,
+        "issues_auto_resolved": outcome.issues_auto_resolved,
+    }
 
 
 @register(JOB_EXPERIMENT_SWEEP)
@@ -776,6 +813,7 @@ ALL_JOB_KINDS = (
     JOB_OPPORTUNITY_RUN,
     JOB_METADATA_GENERATION,
     JOB_EXPERIMENT_SWEEP,
+    JOB_TECHNICAL_AUDIT,
 )
 
 __all__ = [
@@ -787,6 +825,7 @@ __all__ = [
     "JOB_OPPORTUNITY_RUN",
     "JOB_SITE_CRAWL",
     "JOB_SITE_VERIFY",
+    "JOB_TECHNICAL_AUDIT",
     "csv_import",
     "experiment_sweep",
     "gsc_sync",
@@ -795,4 +834,5 @@ __all__ = [
     "opportunity_run",
     "site_crawl",
     "site_verify",
+    "technical_audit",
 ]

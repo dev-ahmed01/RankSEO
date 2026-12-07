@@ -433,6 +433,12 @@ class Page(Base, TimestampMixin):
     redirect_chain: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     data_source: Mapped[str] = mapped_column(String(20), default="live_crawl", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Added in Batch 3 (Phase 7) for the technical audit engine's
+    # performance/accessibility rules; backward compatible (nullable,
+    # existing rows simply have no value until next recrawl).
+    html_byte_size: Mapped[int | None] = mapped_column(Integer)
+    images_missing_alt_count: Mapped[int | None] = mapped_column(Integer)
+    mixed_content_count: Mapped[int | None] = mapped_column(Integer)
 
 
 class PageSnapshot(Base):
@@ -476,6 +482,9 @@ class PageSnapshot(Base):
     indexability_reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     visible_text_excerpt: Mapped[str | None] = mapped_column(Text)
     data_source: Mapped[str] = mapped_column(String(20), default="live_crawl", nullable=False)
+    html_byte_size: Mapped[int | None] = mapped_column(Integer)
+    images_missing_alt_count: Mapped[int | None] = mapped_column(Integer)
+    mixed_content_count: Mapped[int | None] = mapped_column(Integer)
 
 
 class PageLink(Base):
@@ -1604,10 +1613,10 @@ class ExperimentEvaluation(Base):
 class LearningRecord(Base, TimestampMixin):
     """The per-site knowledge base: deterministic tallies of how a given
     strategy or page category has actually performed on *this* site,
-    never transferred across tenants. ``preference_score`` is purely
-    informational in this batch (surfaced on the Learning Intelligence
-    dashboard) and is not yet consulted by the Phase 4 generator — see
-    docs/LEARNING_ENGINE.md for why that wiring is deferred."""
+    never transferred across tenants. ``preference_score`` is consulted by
+    the Phase 4 generator as a bounded, confidence-gated tie-breaker — see
+    ``experiments/learning.py::strategy_ranking_adjustment`` and
+    docs/LEARNING_ENGINE.md."""
 
     __tablename__ = "learning_records"
     __table_args__ = (
@@ -1626,3 +1635,141 @@ class LearningRecord(Base, TimestampMixin):
     compromised_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     preference_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)
+
+
+# ===================================================================
+# Batch 3 (Phases 7-9): technical SEO, content intelligence, and
+# competitor/geographic/AI-search intelligence. See docs/BATCH_3_IMPLEMENTATION.md.
+# ===================================================================
+
+# ------------------------------------------------------- Phase 7: technical SEO
+TECH_ISSUE_DETECTED = "detected"
+TECH_ISSUE_REVIEWED = "reviewed"
+TECH_ISSUE_FIX_PROPOSED = "fix_proposed"
+TECH_ISSUE_APPROVED = "approved"
+TECH_ISSUE_APPLIED = "applied"
+TECH_ISSUE_VERIFIED = "verified"
+TECH_ISSUE_RESOLVED = "resolved"
+TECH_ISSUE_FALSE_POSITIVE = "false_positive"
+TECH_ISSUE_ACCEPTED_RISK = "accepted_risk"
+TECH_ISSUE_DEFERRED = "deferred"
+TECH_ISSUE_FAILED_REMEDIATION = "failed_remediation"
+# "reopened" is deliberately not a resting state: a reopen transitions a
+# previously-resolved/dismissed issue straight back to TECH_ISSUE_DETECTED
+# (reopen_count records that it happened) rather than sitting in its own
+# status, so every other piece of code that filters "currently open issues"
+# only has to check one thing.
+TECH_ISSUE_STATES = (
+    TECH_ISSUE_DETECTED, TECH_ISSUE_REVIEWED, TECH_ISSUE_FIX_PROPOSED, TECH_ISSUE_APPROVED,
+    TECH_ISSUE_APPLIED, TECH_ISSUE_VERIFIED, TECH_ISSUE_RESOLVED, TECH_ISSUE_FALSE_POSITIVE,
+    TECH_ISSUE_ACCEPTED_RISK, TECH_ISSUE_DEFERRED, TECH_ISSUE_FAILED_REMEDIATION,
+)
+TECH_ISSUE_OPEN_STATES = (
+    TECH_ISSUE_DETECTED, TECH_ISSUE_REVIEWED, TECH_ISSUE_FIX_PROPOSED, TECH_ISSUE_APPROVED,
+    TECH_ISSUE_APPLIED, TECH_ISSUE_FAILED_REMEDIATION,
+)
+TECH_SEVERITIES = ("critical", "high", "medium", "low", "info")
+TECH_CATEGORIES = (
+    "crawling_indexing", "metadata_onpage", "canonical_international",
+    "structured_data", "links_architecture", "performance_accessibility",
+)
+
+
+class TechnicalAuditRun(Base):
+    __tablename__ = "technical_audit_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_technical_audit_runs_site_id_workspace_id",
+        ),
+        Index("ix_technical_audit_runs_site_id_started_at", "site_id", "started_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    job_run_id: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(20), default=JOB_RUNNING, nullable=False)
+    trigger: Mapped[str] = mapped_column(String(30), default="manual", nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    pages_evaluated: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    issues_detected: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    issues_new: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    issues_reopened: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    issues_auto_resolved: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class TechnicalIssue(Base, TimestampMixin):
+    """A deduplicated, lifecycle-tracked technical finding. One row per
+    (site, rule, scope) — ``page_id`` null means a site-wide finding (e.g. a
+    sitemap problem); ``affected_page_ids`` carries every page a grouped
+    finding (duplicate titles, broken links) touches, so the issue survives
+    across crawls as one row with history rather than one row per page.
+    """
+
+    __tablename__ = "technical_issues"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_technical_issues_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "dedupe_key", name="uq_technical_issues_site_id_dedupe_key"),
+        Index("ix_technical_issues_site_id_status", "site_id", "status"),
+        Index("ix_technical_issues_site_id_severity", "site_id", "severity"),
+        Index("ix_technical_issues_site_id_rule_id", "site_id", "rule_id"),
+        CheckConstraint("severity in ('critical','high','medium','low','info')", name="tech_issue_severity_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    rule_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False)
+    confidence: Mapped[str] = mapped_column(String(20), default="high", nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    page_id: Mapped[str | None] = mapped_column(String(32))
+    page_url: Mapped[str | None] = mapped_column(String(2048))
+    affected_page_ids: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    affected_page_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    remediation: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    automation_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    requires_verification: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=TECH_ISSUE_DETECTED, nullable=False)
+    status_note: Mapped[str | None] = mapped_column(Text)
+    status_changed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    status_changed_by_id: Mapped[str | None] = mapped_column(String(32))
+    assigned_user_id: Mapped[str | None] = mapped_column(String(32))
+    first_detected_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    last_detected_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    reopen_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_audit_run_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class TechnicalHealthSnapshot(Base):
+    __tablename__ = "technical_health_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_technical_health_snapshots_site_id_workspace_id",
+        ),
+        Index("ix_technical_health_snapshots_site_id_created_at", "site_id", "created_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    audit_run_id: Mapped[str | None] = mapped_column(String(32))
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    overall_score: Mapped[float | None] = mapped_column(Float)
+    category_scores: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)

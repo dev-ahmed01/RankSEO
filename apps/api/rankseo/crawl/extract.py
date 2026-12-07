@@ -66,6 +66,9 @@ class PageExtract:
     is_canonical_self: bool | None = None
     lang: str | None = None
     meta_robots_noindex: bool = False
+    html_byte_size: int = 0
+    images_missing_alt_count: int = 0
+    mixed_content_count: int = 0
 
     def as_page_fields(self) -> dict[str, Any]:
         return {
@@ -88,6 +91,9 @@ class PageExtract:
             "inferred_indexable": self.inferred_indexable,
             "indexability_reasons": self.indexability_reasons,
             "is_canonical_self": self.is_canonical_self,
+            "html_byte_size": self.html_byte_size,
+            "images_missing_alt_count": self.images_missing_alt_count,
+            "mixed_content_count": self.mixed_content_count,
         }
 
 
@@ -109,6 +115,7 @@ def extract_page(
 ) -> PageExtract:
     headers = headers or {}
     extract = PageExtract()
+    extract.html_byte_size = len((html or "").encode("utf-8", errors="ignore"))
     soup = BeautifulSoup(html or "", "lxml")
 
     html_tag = soup.find("html")
@@ -170,6 +177,21 @@ def extract_page(
         extract.json_ld_types = sorted({t for t in types if t})[:20]
         if not all_valid:
             extract.issues.append("json_ld_invalid")
+
+    # Images missing meaningful alt text, and mixed-content resource refs
+    # (an http:// resource loaded by an https:// page) — both deterministic,
+    # bounded scans of already-parsed tags, no extra network or page cost.
+    extract.images_missing_alt_count = sum(
+        1 for img in soup.find_all("img") if not (img.get("alt") or "").strip()
+    )
+    if final_url.startswith("https://"):
+        mixed = 0
+        for tag_name, attr in (("img", "src"), ("script", "src"), ("link", "href"), ("iframe", "src")):
+            for tag in soup.find_all(tag_name):
+                value = (tag.get(attr) or "").strip()
+                if value.lower().startswith("http://"):
+                    mixed += 1
+        extract.mixed_content_count = mixed
 
     # Visible text
     body = soup.body or soup

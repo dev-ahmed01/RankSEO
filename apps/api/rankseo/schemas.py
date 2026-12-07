@@ -1076,3 +1076,89 @@ class LearningRecordOut(ApiModel):
     preference_score: float
     confidence: str
     updated_at: datetime
+
+
+# ------------------------------------------------------ Phase 7: technical SEO
+class TechnicalIssueOut(ApiModel):
+    id: str
+    site_id: str
+    rule_id: str
+    rule_version: str
+    category: str
+    severity: str
+    confidence: str
+    title: str
+    page_id: str | None
+    page_url: str | None
+    affected_page_ids: list[str]
+    affected_page_count: int
+    evidence: dict[str, Any]
+    remediation: str
+    automation_eligible: bool
+    requires_verification: bool
+    status: str
+    status_note: str | None
+    assigned_user_id: str | None
+    first_detected_at: datetime
+    last_detected_at: datetime
+    resolved_at: datetime | None
+    reopen_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TechnicalIssueDetailOut(BaseModel):
+    issue: TechnicalIssueOut
+    page: PageOut | None
+    provenance: DataProvenance
+
+
+class UpdateTechnicalIssueRequest(BaseModel):
+    status: Literal[
+        "detected", "reviewed", "fix_proposed", "approved", "applied", "verified",
+        "resolved", "false_positive", "accepted_risk", "deferred", "failed_remediation",
+    ]
+    note: str | None = Field(default=None, max_length=2000)
+    assigned_user_id: str | None = None
+
+
+class BulkUpdateTechnicalIssueRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    status: Literal[
+        "detected", "reviewed", "fix_proposed", "approved", "applied", "verified",
+        "resolved", "false_positive", "accepted_risk", "deferred", "failed_remediation",
+    ]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class TechnicalAuditRunOut(ApiModel):
+    id: str
+    site_id: str
+    status: str
+    trigger: str
+    rule_version: str
+    pages_evaluated: int
+    issues_detected: int
+    issues_new: int
+    issues_reopened: int
+    issues_auto_resolved: int
+    coverage: dict[str, Any]
+    error: str | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+class TechnicalHealthCategoryOut(BaseModel):
+    score: float
+    deduction: float
+    open_issue_count: int
+    weight: float
+
+
+class TechnicalHealthOut(BaseModel):
+    overall_score: float | None
+    categories: dict[str, TechnicalHealthCategoryOut]
+    coverage: dict[str, Any]
+    is_provisional: bool
+    rule_version: str
+    history: list[dict[str, Any]] = Field(default_factory=list)

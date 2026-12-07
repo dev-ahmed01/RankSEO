@@ -25,6 +25,7 @@ from .api import (
     search,
     sites,
     system,
+    technical,
     workspaces,
 )
 from .config import get_settings
@@ -147,6 +148,7 @@ def create_app() -> FastAPI:
     app.include_router(optimisation.router, prefix=prefix)
     app.include_router(publishing.router, prefix=prefix)
     app.include_router(experiments.router, prefix=prefix)
+    app.include_router(technical.router, prefix=prefix)
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:

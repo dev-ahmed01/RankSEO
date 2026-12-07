@@ -967,3 +967,69 @@ export interface LearningRecord {
   confidence: string;
   updated_at: string;
 }
+
+// ------------------------------------------------------- Phase 7: technical SEO
+export type TechnicalIssueStatus =
+  | "detected" | "reviewed" | "fix_proposed" | "approved" | "applied" | "verified"
+  | "resolved" | "false_positive" | "accepted_risk" | "deferred" | "failed_remediation";
+
+export interface TechnicalIssue {
+  id: string;
+  site_id: string;
+  rule_id: string;
+  rule_version: string;
+  category: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  confidence: string;
+  title: string;
+  page_id: string | null;
+  page_url: string | null;
+  affected_page_ids: string[];
+  affected_page_count: number;
+  evidence: Record<string, unknown>;
+  remediation: string;
+  automation_eligible: boolean;
+  requires_verification: boolean;
+  status: TechnicalIssueStatus;
+  status_note: string | null;
+  assigned_user_id: string | null;
+  first_detected_at: string;
+  last_detected_at: string;
+  resolved_at: string | null;
+  reopen_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TechnicalAuditRun {
+  id: string;
+  site_id: string;
+  status: string;
+  trigger: string;
+  rule_version: string;
+  pages_evaluated: number;
+  issues_detected: number;
+  issues_new: number;
+  issues_reopened: number;
+  issues_auto_resolved: number;
+  coverage: Record<string, unknown>;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface TechnicalHealthCategory {
+  score: number;
+  deduction: number;
+  open_issue_count: number;
+  weight: number;
+}
+
+export interface TechnicalHealth {
+  overall_score: number | null;
+  categories: Record<string, TechnicalHealthCategory>;
+  coverage: Record<string, unknown>;
+  is_provisional: boolean;
+  rule_version: string;
+  history: { created_at: string; overall_score: number | null }[];
+}

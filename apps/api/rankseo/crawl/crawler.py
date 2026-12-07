@@ -482,6 +482,9 @@ def _add_snapshot(
         snapshot.inferred_indexable = extract.inferred_indexable
         snapshot.indexability_reasons = extract.indexability_reasons
         snapshot.visible_text_excerpt = extract.visible_text_excerpt
+        snapshot.html_byte_size = extract.html_byte_size
+        snapshot.images_missing_alt_count = extract.images_missing_alt_count
+        snapshot.mixed_content_count = extract.mixed_content_count
     elif error:
         snapshot.issues = ["fetch_failed"]
         snapshot.indexability_reasons = [error[:200]]
