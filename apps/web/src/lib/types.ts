@@ -1092,3 +1092,108 @@ export interface LinkGraphStats {
   avg_inbound_links: number;
   max_depth: number;
 }
+
+// --------------------------------------------------------------- Phase 9: competitors
+export interface CompetitorDomain {
+  id: string;
+  site_id: string;
+  name: string;
+  domain: string;
+  geographic_markets: string[];
+  business_category: string | null;
+  relevant_services: string[];
+  monitoring_scope: string[];
+  notes: string | null;
+  monitoring_frequency: "manual" | "daily" | "weekly";
+  is_active: boolean;
+  last_monitored_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CompetitorPageSnapshot {
+  id: string;
+  competitor_id: string;
+  url: string;
+  fetched_at: string;
+  status_code: number | null;
+  title: string | null;
+  meta_description: string | null;
+  word_count: number | null;
+  changed_from_previous: boolean;
+  error: string | null;
+}
+
+// -------------------------------------------------------------- Phase 9: geographic
+export interface BusinessLocation {
+  id: string;
+  site_id: string;
+  name: string;
+  address_line1: string | null;
+  address_line2: string | null;
+  city: string;
+  region: string | null;
+  country: string;
+  postal_code: string | null;
+  phone: string | null;
+  is_physical: boolean;
+  verified: boolean;
+  location_page_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeographicEntity {
+  id: string;
+  site_id: string;
+  name: string;
+  is_served: boolean;
+  is_excluded: boolean;
+  observed_impressions: number;
+  observed_clicks: number;
+  has_location_page: boolean;
+  matched_page_id: string | null;
+  last_evaluated_at: string;
+}
+
+export interface LocalSeoAssessment {
+  id: string;
+  site_id: string;
+  overall_score: number | null;
+  name_consistency_score: number | null;
+  address_consistency_score: number | null;
+  contact_consistency_score: number | null;
+  completeness_score: number | null;
+  issues: string[];
+  evidence: Record<string, unknown>;
+  rule_version: string;
+  created_at: string;
+}
+
+// --------------------------------------------------------- Phase 9: AI search / GEO-AEO
+export interface GeoAeoReadiness {
+  id: string;
+  site_id: string;
+  overall_score: number | null;
+  component_scores: Record<string, number | null>;
+  coverage: Record<string, unknown>;
+  is_provisional: boolean;
+  rule_version: string;
+  created_at: string;
+}
+
+export interface AiVisibilityObservation {
+  id: string;
+  site_id: string;
+  source_platform: string;
+  query: string;
+  observed_date: string;
+  geographic_context: string | null;
+  language: string | null;
+  was_mentioned: boolean;
+  was_cited: boolean;
+  cited_url: string | null;
+  evidence: string | null;
+  limitations: string | null;
+  created_at: string;
+}

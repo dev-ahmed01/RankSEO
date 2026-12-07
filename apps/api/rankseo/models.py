@@ -1858,3 +1858,189 @@ class InternalLinkRecommendation(Base, TimestampMixin):
     status_note: Mapped[str | None] = mapped_column(Text)
     rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
     last_evaluated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# ------------------------------------------- Phase 9: competitor/geo/AI search
+class CompetitorDomain(Base, TimestampMixin):
+    __tablename__ = "competitor_domains"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_competitor_domains_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "domain", name="uq_competitor_domains_site_id_domain"),
+        UniqueConstraint("id", "workspace_id", name="uq_competitor_domains_id_workspace_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    domain: Mapped[str] = mapped_column(String(300), nullable=False)
+    geographic_markets: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    business_category: Mapped[str | None] = mapped_column(String(120))
+    relevant_services: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    monitoring_scope: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    monitoring_frequency: Mapped[str] = mapped_column(String(20), default="manual", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_monitored_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class CompetitorPageSnapshot(Base):
+    __tablename__ = "competitor_page_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["competitor_id", "workspace_id"], ["competitor_domains.id", "competitor_domains.workspace_id"],
+            ondelete="CASCADE", name="fk_competitor_page_snapshots_competitor_id_workspace_id",
+        ),
+        Index("ix_competitor_page_snapshots_competitor_id_fetched_at", "competitor_id", "fetched_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    competitor_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    status_code: Mapped[int | None] = mapped_column(Integer)
+    title: Mapped[str | None] = mapped_column(String(1000))
+    meta_description: Mapped[str | None] = mapped_column(Text)
+    headings: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    json_ld_types: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    word_count: Mapped[int | None] = mapped_column(Integer)
+    content_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    changed_from_previous: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(30), default="competitor_crawl", nullable=False)
+
+
+class BusinessLocation(Base, TimestampMixin):
+    __tablename__ = "business_locations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_business_locations_site_id_workspace_id",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    address_line1: Mapped[str | None] = mapped_column(String(300))
+    address_line2: Mapped[str | None] = mapped_column(String(300))
+    city: Mapped[str] = mapped_column(String(120), nullable=False)
+    region: Mapped[str | None] = mapped_column(String(120))
+    country: Mapped[str] = mapped_column(String(120), nullable=False)
+    postal_code: Mapped[str | None] = mapped_column(String(40))
+    phone: Mapped[str | None] = mapped_column(String(60))
+    is_physical: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    location_page_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class GeographicEntity(Base):
+    """A per-site materialised summary of one place name encountered in
+    observed search demand (``QueryCluster.geo_terms``, Phase 3), joined
+    against the verified business profile. Recomputed, not accumulated -
+    ``sync_geographic_entities`` replaces this site's rows each run."""
+
+    __tablename__ = "geographic_entities"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_geographic_entities_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "normalised_name", name="uq_geographic_entities_site_id_normalised_name"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    normalised_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    is_served: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_excluded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    observed_impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    observed_clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    has_location_page: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    matched_page_id: Mapped[str | None] = mapped_column(String(32))
+    last_evaluated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class LocalSeoAssessment(Base):
+    __tablename__ = "local_seo_assessments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_local_seo_assessments_site_id_workspace_id",
+        ),
+        Index("ix_local_seo_assessments_site_id_created_at", "site_id", "created_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    overall_score: Mapped[float | None] = mapped_column(Float)
+    name_consistency_score: Mapped[float | None] = mapped_column(Float)
+    address_consistency_score: Mapped[float | None] = mapped_column(Float)
+    contact_consistency_score: Mapped[float | None] = mapped_column(Float)
+    completeness_score: Mapped[float | None] = mapped_column(Float)
+    issues: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class GeoAeoReadinessSnapshot(Base):
+    __tablename__ = "geo_aeo_readiness_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_geo_aeo_readiness_snapshots_site_id_workspace_id",
+        ),
+        Index("ix_geo_aeo_readiness_snapshots_site_id_created_at", "site_id", "created_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    overall_score: Mapped[float | None] = mapped_column(Float)
+    component_scores: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    is_provisional: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class AiVisibilityObservation(Base, TimestampMixin):
+    """User-supplied only in this batch - CLAUDE.md explicitly forbids
+    automatically scraping restricted consumer AI interfaces. An
+    ``AUTHORISED_API_SOURCES`` adapter is a documented future extension
+    point, not implemented here (see docs/AI_SEARCH_INTELLIGENCE.md)."""
+
+    __tablename__ = "ai_visibility_observations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_ai_visibility_observations_site_id_workspace_id",
+        ),
+        Index("ix_ai_visibility_observations_site_id_observed_date", "site_id", "observed_date"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_platform: Mapped[str] = mapped_column(String(60), nullable=False)
+    query: Mapped[str] = mapped_column(String(600), nullable=False)
+    observed_date: Mapped[date] = mapped_column(Date, nullable=False)
+    geographic_context: Mapped[str | None] = mapped_column(String(120))
+    language: Mapped[str | None] = mapped_column(String(20))
+    was_mentioned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    was_cited: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    cited_url: Mapped[str | None] = mapped_column(String(2048))
+    evidence: Mapped[str | None] = mapped_column(Text)
+    limitations: Mapped[str | None] = mapped_column(Text)
+    recorded_by_user_id: Mapped[str | None] = mapped_column(String(32))

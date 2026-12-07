@@ -721,6 +721,73 @@ def metadata_generation(context: JobContext) -> dict[str, Any]:
     }
 
 
+JOB_COMPETITOR_MONITOR = "competitor_monitor"
+
+
+@register(JOB_COMPETITOR_MONITOR)
+def competitor_monitor(context: JobContext) -> dict[str, Any]:
+    """Phase 9.1/9.2: fetch a single competitor's registered, publicly
+    accessible monitoring_scope URLs through the same SSRF-protected
+    fetch path the site crawler uses, then run gap comparison.
+    """
+    from .competitive.monitor import monitor_competitor
+    from .competitive.opportunities import detect_competitive_gaps
+    from .models import CompetitorDomain
+
+    site = _require_site(context)
+    session = context.session
+    competitor_id = context.payload.get("competitor_id")
+    competitor = session.execute(
+        select(CompetitorDomain).where(CompetitorDomain.id == competitor_id, CompetitorDomain.site_id == site.id)
+    ).scalar_one_or_none()
+    if competitor is None:
+        raise ValueError(f"competitor {competitor_id} not found for site {site.id}")
+
+    monitor_outcome = monitor_competitor(session, competitor=competitor)
+    gap_outcome = detect_competitive_gaps(session, site=site, competitor=competitor)
+    record_audit(
+        session, workspace_id=site.workspace_id, **_job_actor(context), action="competitor.monitored",
+        target_type="competitor_domain", target_id=competitor.id,
+        summary=f"Fetched {monitor_outcome.fetched}, blocked {monitor_outcome.blocked}, {gap_outcome.created} new competitive opportunities",
+    )
+    session.commit()
+    return {
+        "fetched": monitor_outcome.fetched, "blocked": monitor_outcome.blocked, "changed": monitor_outcome.changed,
+        "errors": monitor_outcome.errors, "opportunities_created": gap_outcome.created,
+        "opportunities_skipped_excluded": gap_outcome.skipped_excluded,
+    }
+
+
+JOB_GEO_AEO_SYNC = "geo_aeo_sync"
+
+
+@register(JOB_GEO_AEO_SYNC)
+def geo_aeo_sync(context: JobContext) -> dict[str, Any]:
+    """Phase 9.5-9.11: recomputes geographic entities, local SEO
+    readiness, and the GEO/AEO readiness index for one site.
+    """
+    from .aeo.readiness import compute_geo_aeo_readiness
+    from .geo.entities import sync_geographic_entities
+    from .geo.local_seo import compute_local_seo_assessment
+
+    site = _require_site(context)
+    session = context.session
+    geo_outcome = sync_geographic_entities(session, site=site)
+    local_seo = compute_local_seo_assessment(session, site=site)
+    readiness = compute_geo_aeo_readiness(session, site=site)
+    record_audit(
+        session, workspace_id=site.workspace_id, **_job_actor(context), action="geo_aeo.synced",
+        target_type="site", target_id=site.id,
+        summary=f"{geo_outcome.entities} geo entities ({geo_outcome.served} served, {geo_outcome.excluded} excluded); "
+                f"local SEO {local_seo.overall_score}; GEO/AEO readiness {readiness.overall_score}",
+    )
+    session.commit()
+    return {
+        "geo_entities": geo_outcome.entities, "geo_served": geo_outcome.served, "geo_excluded": geo_outcome.excluded,
+        "local_seo_overall_score": local_seo.overall_score, "geo_aeo_overall_score": readiness.overall_score,
+    }
+
+
 JOB_EXPERIMENT_SWEEP = "experiment_sweep"
 JOB_TECHNICAL_AUDIT = "technical_audit"
 
@@ -853,22 +920,28 @@ ALL_JOB_KINDS = (
     JOB_EXPERIMENT_SWEEP,
     JOB_TECHNICAL_AUDIT,
     JOB_CONTENT_INTELLIGENCE,
+    JOB_COMPETITOR_MONITOR,
+    JOB_GEO_AEO_SYNC,
 )
 
 __all__ = [
     "ALL_JOB_KINDS",
+    "JOB_COMPETITOR_MONITOR",
     "JOB_CONTENT_INTELLIGENCE",
     "JOB_CSV_IMPORT",
     "JOB_EXPERIMENT_SWEEP",
+    "JOB_GEO_AEO_SYNC",
     "JOB_GSC_SYNC",
     "JOB_METADATA_GENERATION",
     "JOB_OPPORTUNITY_RUN",
     "JOB_SITE_CRAWL",
     "JOB_SITE_VERIFY",
     "JOB_TECHNICAL_AUDIT",
+    "competitor_monitor",
     "content_intelligence",
     "csv_import",
     "experiment_sweep",
+    "geo_aeo_sync",
     "gsc_sync",
     "ingest_module",
     "metadata_generation",
