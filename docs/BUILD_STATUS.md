@@ -1,10 +1,73 @@
 # RankSEO — build status
 
-Last updated: 2026-12-07 (fifth session — Batch 3, Phases 7-9,
-**complete**). Branch: `feat/batch-3-phases-7-9` (branched from
-`feat/batch-2-phases-4-6`, PR #2, itself unmerged against PR #1,
-`feat/batch-1-phases-1-3`). PR #3 tracks this branch. None of PR #1,
-#2, or #3 has been merged or deployed; Batch 4 has not been started.
+Last updated: 2026-12-07 (sixth session — production readiness and
+Codex handoff, **complete**). Branch:
+`ops/production-readiness-and-handoff` (branched from
+`feat/batch-3-phases-7-9`, PR #3, itself stacked on PR #2, itself
+stacked on PR #1). No code changes in this session — documentation and
+deployment configuration only, per this session's own brief. **None of
+PR #1, #2, or #3 has been merged or deployed**; Batch 4 has not been
+started.
+
+## Production readiness and Codex handoff (this session)
+
+No application code was changed this session — the brief was explicitly
+to prepare for production deployment and hand off to another agent, not
+to continue feature development. What was produced:
+
+- **Repository/merge assessment**: all three PRs confirmed mergeable and
+  CI-green (`gh pr list` / `gh pr checks`, re-verified at the time of
+  writing); the exact safe re-target-and-merge sequence is documented in
+  `docs/PRODUCTION_DEPLOYMENT.md` §1. Not merged — awaiting explicit
+  authorisation, per the brief.
+- **Production deployment**: `infra/docker-compose.prod.yml` (no public
+  database port, per-service resource limits, restart policies,
+  healthchecks already wired to the existing `/api/v1/health` endpoints),
+  `infra/Caddyfile` (TLS termination, routes everything to `web`, which
+  already does its own same-origin `/api/v1/*` rewrite to `api` — Caddy
+  does not split-route, to avoid bypassing that existing proxy), and
+  `infra/backup.sh`/`infra/restore.sh` (pg_dump/pg_restore, retention
+  pruning, an explicit destructive-action confirmation prompt on
+  restore). Full walkthrough, secrets handling, rollback procedure, and
+  VPS-coexistence guidance in `docs/PRODUCTION_DEPLOYMENT.md`.
+- **Google OAuth setup**: `docs/GOOGLE_OAUTH_SETUP.md`, a full walkthrough
+  from Cloud Console project creation through token-refresh verification,
+  explicit throughout about what's contract-tested (32 mocked-HTTP tests)
+  versus what still requires a real Google account to verify (not done
+  this session, not claimed as done).
+- **Customer Zero onboarding**: `docs/CUSTOMER_ZERO.md` — written
+  generically (this session has no access to Workspace by Emlen's or
+  Accom by Emlen's actual production architecture, so none was assumed),
+  with Accom's required London exclusion traced through exactly which
+  Phase 3/4/8/9 behaviours it actually changes, Monitor Only confirmed as
+  the real default (`PublishingPolicy.mode == "monitor_only"`, not a
+  policy layered on top), and a real-world experiment framework grounded
+  in the actual Phase 6 engine's real constraints (window lengths,
+  control-group minimums, contamination detection, Search Console
+  reporting lag) — no invented uplift percentages, per the brief.
+- **Deferred functionality register**: `docs/FEATURE_COMPLETENESS.md`,
+  compiled from every phase doc's own "deferred"/"not implemented"
+  sections (not re-derived from scratch), separating fully implemented,
+  partially implemented (with the specific gap named), deliberately
+  deferred, external dependencies, production risks, scalability limits,
+  and technical debt.
+- **Batch 4 specification**: `docs/BATCH_4_ROADMAP.md` — architecture
+  boundaries, acceptance criteria, and dependencies for Phases 10-12
+  (revenue attribution, agency/CMS connectors, billing). Specified only;
+  no code written, per the brief's explicit instruction.
+- **Codex handoff**: `AGENTS.md` (new) — a self-contained operational
+  reference (architecture, exact dev/test/lint/migration commands,
+  security constraints, design conventions, implementation status) for
+  an agent with no access to this conversation's history. `docs/HANDOFF.md`
+  and this file both updated to point to it and to the new production/
+  Customer Zero docs.
+
+**Outstanding, unchanged**: live Google OAuth remains explicitly
+unverified against real credentials — recorded, never claimed as tested,
+in both `docs/GSC_OAUTH_REVIEW.md` (the Batch 2.1 engineering review) and
+the new `docs/GOOGLE_OAUTH_SETUP.md` (the onboarding walkthrough).
+
+---
 
 ## Batch 3 (Phases 7-9) — final status
 
