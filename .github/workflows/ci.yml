@@ -33,7 +33,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.lock ruff
+          pip install -r requirements.lock ruff==0.17.6 pytest==9.2.0
 
       - name: Lint (ruff)
         run: ruff check rankseo tests
@@ -93,3 +93,30 @@ jobs:
         run: npx next build
         env:
           RANKSEO_API_ORIGIN: http://127.0.0.1:8000
+
+  connector-sdk:
+    name: Connector SDK — typecheck, unit tests, build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/connector-sdk
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: packages/connector-sdk/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Unit tests
+        run: npx vitest run
+
+      - name: Build
+        run: npm run build
