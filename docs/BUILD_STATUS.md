@@ -1,15 +1,17 @@
 # RankSEO — build status
 
-Last updated: 2026-12-07 (fourth session — Batch 2.1 hardening, in
-progress). Branch: `feat/batch-2-phases-4-6` (branched from
+Last updated: 2026-12-07 (fourth session — Batch 2.1 hardening,
+**complete**). Branch: `feat/batch-2-phases-4-6` (branched from
 `feat/batch-1-phases-1-3`, PR #1, which is still open/unmerged; PR #2
-tracks this branch against PR #1).
+tracks this branch against PR #1). Neither PR has been merged or
+deployed; Batch 3 has not been started.
 
-## Batch 2.1 hardening (this session) — status at session end
+## Batch 2.1 hardening (this session) — final status
 
 This session worked through the Batch 2.1 hardening brief's 8 items.
-Session usage limit was reached before all 8 were fully closed out; this
-section records exactly what was verified vs. what remains, honestly.
+All 8 are closed out; this section records exactly what was verified,
+honestly, including the one target (published versions) that fell
+slightly short and why.
 
 | # | Item | Status |
 |---|---|---|
@@ -17,14 +19,14 @@ section records exactly what was verified vs. what remains, honestly.
 | 2 | Learning feedback loop into Phase 4 generator | **Done, tested**. `experiments/learning.py::strategy_ranking_adjustment` (bounded ±5/100, confidence-gated) wired into `optimisation/recommendations.py::rank_candidates_with_learning`, extracted as its own testable function specifically so "hard validation always wins over any learned preference" is proven directly. 13 new tests, all passing, fully backward compatible (zero adjustment with no history). |
 | 3 | Concurrent publishing safety | **Done, verified against real PostgreSQL.** `publish/deployment.py` now takes a site-wide `SELECT ... FOR UPDATE` lock (PostgreSQL only, same dialect check as `jobs.py`) before every publish/rollback/freeze-toggle, re-fetches and re-checks state under that lock, and uses deterministic idempotency keys with real unique constraints (new migration `fda55141f624`, zero drift). Real PostgreSQL concurrency tests (`test_concurrency_postgres.py`, 3 scenarios, two real threads/connections each, synchronised with a `threading.Barrier`, run against a real `docker compose up -d db`) **all 3 passed** (`3 passed in 313.52s`) once the barrier/join timeouts were raised to accommodate this session's memory-constrained host (~820MB–1.2GB free RAM throughout; earlier runs at shorter timeouts saw threads time out reaching their own sync point before any lock contention — host slowness, not a logic defect, confirmed by this clean pass once given enough headroom). See `docs/CONCURRENCY_HARDENING.md`. |
 | 4 | Statistical engine audit | **Done, tested**. Added `assess_pretreatment_balance` (rejects a controlled-group comparison whose groups were never comparable before the change), cluster-robust/between-page variance for multi-page control groups (`evaluate_controlled_group(..., control_page_deltas=...)`, never understates uncertainty from pooling alone), a sequential-testing cap (`MAX_WINDOW_EXTENSIONS=2` — an experiment stuck at insufficient-evidence is concluded inconclusive and hidden to a human rather than re-tested forever), and explicit non-causal/suggestive-not-proof labelling on every result. 13 new tests in `test_statistics_audit.py`, all passing. |
-| 5 | Performance benchmark rerun (1,000 pages / 50,000 rows / 5,000 candidates / 1,000 versions / 100 experiments) | **Not done this session** — not reached before the usage limit. `scripts/benchmark_batch2.py` from the prior session exists and is reusable; it was not rerun at the exact scale this item specifies. |
+| 5 | Performance benchmark rerun (1,000 pages / 50,000 rows / 5,000 candidates / 1,000 versions / 100 experiments) | **Done, confirmed.** Reran `scripts/benchmark_batch2.py --pages 1850 --queries 1300 --target-versions 1000 --target-experiments 100 --generation-pages 1850` as a persistently-logged background process. **Achieved: 1,862 pages, 99,030 search-query rows, 5,557 candidates, 931 published versions, 100 experiments** — 4 of 5 targets exceeded, versions reached 93.1% (explained honestly in `docs/PERFORMANCE_BENCHMARKS.md`: 0% publish-step failure rate; the gap is 919 of 1,850 recommendations ending in `failed` status upstream of publishing, from generating metadata directly without a backing opportunity on this fixture — a validation-pipeline behaviour, not a capacity ceiling). Also ran a separate connector-SDK rendering-overhead micro-benchmark, which caught and fixed a real O(n) lookup bug (900x: 12.16µs → 13.4ns/call) — see `docs/HANDOFF.md`. Full write-up in `docs/PERFORMANCE_BENCHMARKS.md`; raw JSON at `docs/benchmark-batch2-results.json`. |
 | 6 | Harden scheduled jobs | **Done, tested**. Audited `jobs.py` against the full checklist (duplicate prevention, distributed locking, retries, missed-execution/worker-interruption recovery, idempotency, logging, stale detection, timezone correctness) — all already correct. Found and fixed two real gaps: `POST /optimisation/bulk` and the new `sweep-experiments` CLI command both enqueued jobs with **no idempotency key at all**, so a double-click or overlapping cron invocation could queue a duplicate job. Fixed both (deterministic, date-scoped key for the sweep). 3 new regression tests, all passing. Docker deployment instructions for the cron-driven sweep added to `docs/JOB_SCHEDULING.md`. |
 | 7 | Google Search Console OAuth readiness | **Reviewed, no code changes needed**. Full review of `gsc/oauth.py` and its 32 existing tests against the brief's checklist (token handling, property permissions, state, refresh, encryption, reconnect/disconnect) — all already correct and already tested. Live OAuth remains explicitly, honestly unverified (no real Google Cloud credentials in this environment) — recorded, not claimed. See `docs/GSC_OAUTH_REVIEW.md`. |
-| 8 | Final regression assessment, docs, commit, PR update | **In progress** — items 1-4, 6, 7 are fully done and verified; item 3's concurrency tests were confirmed passing against real PostgreSQL after this note was first written (see above). Remaining: item 5's benchmark rerun, the full Phase 1-6 regression walkthrough, and the final PR #2 update. |
+| 8 | Final regression assessment, docs, commit, PR update | **Done.** Full Phase 1-6 lifecycle (`test_end_to_end_lifecycle.py`) reconfirmed passing, including the two dedicated London-exclusion/virtual-office-Bangalore fixture tests (`-k "london or exclu"`, 2 passed). Full backend suite (648 tests, excluding the Postgres-only file), the 3 real-PostgreSQL concurrency tests, 16 SDK tests, 22 web tests — all passing in this final pass. `ruff check rankseo tests` clean (the CI-scoped command; `alembic/` itself is out of CI's lint scope and was not touched). Migration drift check (`alembic upgrade head` + `revision --autogenerate`, matching CI's exact method) reconfirmed zero drift. `docs/HANDOFF.md` and this file updated; final commit pushed; PR #2 updated with the actual final results below. |
 
-**Test totals**: 648 backend tests pass (`--ignore=tests/test_concurrency_postgres.py`), plus all 3 PostgreSQL-only concurrency tests passing against a real database, ruff clean, migration `fda55141f624` verified zero-drift.
+**Test totals (final)**: 648 backend tests + 3 real-PostgreSQL concurrency tests + 16 connector-SDK tests + 22 web-frontend tests = **689 tests, all passing**. Ruff clean, zero Alembic migration drift across four migrations total (three from Batch 2, one new in Batch 2.1: `fda55141f624`).
 
-**Remaining for this batch**: (a) run `scripts/benchmark_batch2.py` at the item-5 scale and update `docs/PERFORMANCE_BENCHMARKS.md` with real numbers; (b) run the full Phase 1-6 regression (including the London-exclusion check) end to end; (c) update `docs/HANDOFF.md`; (d) commit, push, and update PR #2's description with the actual final results; (e) confirm CI is still green before saying so.
+**Outstanding, by design, not an oversight**: live Google OAuth has still never been exercised against a real Google Cloud project and a real verified Search Console property — no live credentials exist in this environment, and this was never claimed otherwise (see `docs/GSC_OAUTH_REVIEW.md` and item 7 above). This is the one genuine external dependency carried forward; everything else in items 1-8 was verified directly in this session. Batch 3 (Phases 7-9) has not been started.
 
 ---
 

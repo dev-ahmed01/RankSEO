@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-07T10:56:59",
+  "generated_at": "2026-12-07T16:48:13",
   "hardware": {
     "platform": "Windows-11-10.0.26300-SP0",
     "processor": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
@@ -8,57 +8,68 @@
   },
   "database": "sqlite+pysqlite:///./rankseo_benchmark2.db",
   "scale": {
-    "metadata_candidates": 3943,
-    "recommendations": 1312,
-    "metadata_versions_published": 662,
+    "metadata_candidates": 5557,
+    "recommendations": 1850,
+    "metadata_versions_published": 931,
     "experiments": 100
   },
-  "peak_rss_mb": 216.6,
+  "peak_rss_mb": 250.6,
+  "records_per_second_by_phase": {
+    "Phase 4: generate metadata directly across 1850 pages": 1.02,
+    "Phase 5: approve, schedule and publish up to 1000 recommendations": 15.11,
+    "Phase 6: create 100 experiments": 817.74
+  },
+  "avg_publish_latency_ms": 66.2,
   "phases": [
     {
       "phase": "seed: pages, snapshots and search rows",
-      "seconds": 25.943,
-      "sql_statements": 5457,
-      "peak_rss_mb": 163.1,
+      "seconds": 45.524,
+      "sql_statements": 7689,
+      "peak_rss_mb": 182.5,
       "detail": {
-        "pages": 1312
+        "pages": 1862,
+        "page_query_rows": 99030
       }
     },
     {
       "phase": "compute: opportunity detection (prerequisite for generation)",
-      "seconds": 1.837,
-      "sql_statements": 276,
-      "peak_rss_mb": 216.6,
+      "seconds": 2.492,
+      "sql_statements": 284,
+      "peak_rss_mb": 250.6,
       "detail": {
-        "opportunities_created": 33
+        "opportunities_created": 35
       }
     },
     {
       "phase": "accept every scored opportunity",
-      "seconds": 0.018,
+      "seconds": 0.01,
       "sql_statements": 2,
-      "peak_rss_mb": 216.6,
+      "peak_rss_mb": 250.6,
       "detail": {
-        "accepted": 25
+        "accepted": 27
       }
     },
     {
-      "phase": "Phase 4: generate metadata directly across 1312 pages",
-      "seconds": 641.621,
-      "sql_statements": 33489,
-      "peak_rss_mb": 216.6,
+      "phase": "Phase 4: generate metadata directly across 1850 pages",
+      "seconds": 1817.7,
+      "sql_statements": 50195,
+      "peak_rss_mb": 250.6,
       "detail": {
-        "pages_targeted": 1312,
-        "recommendations_created": 1312
+        "pages_targeted": 1850,
+        "recommendations_created": 1850,
+        "failed": 0,
+        "failure_rate": 0.0
       }
     },
     {
       "phase": "Phase 5: approve, schedule and publish up to 1000 recommendations",
-      "seconds": 25.028,
-      "sql_statements": 15888,
-      "peak_rss_mb": 216.6,
+      "seconds": 61.63,
+      "sql_statements": 26068,
+      "peak_rss_mb": 250.6,
       "detail": {
-        "published": 662,
+        "published": 931,
+        "failed": 0,
+        "failure_rate": 0.0,
         "policy_bypassed": true
       }
     },
@@ -66,34 +77,34 @@
       "phase": "read: publishing version history, paginated (50 rows)",
       "seconds": 0.004,
       "sql_statements": 1,
-      "peak_rss_mb": 216.6,
+      "peak_rss_mb": 250.6,
       "detail": {
         "rows_returned": 50
       }
     },
     {
       "phase": "read: manifest build (full current-state snapshot)",
-      "seconds": 0.039,
+      "seconds": 0.025,
       "sql_statements": 2,
-      "peak_rss_mb": 216.6,
+      "peak_rss_mb": 250.6,
       "detail": {
-        "entries": 662
+        "entries": 931
       }
     },
     {
       "phase": "Phase 6: create 100 experiments",
-      "seconds": 0.115,
+      "seconds": 0.122,
       "sql_statements": 200,
-      "peak_rss_mb": 216.6,
+      "peak_rss_mb": 250.6,
       "detail": {
         "created": 100
       }
     },
     {
       "phase": "Phase 6: evaluate all 100 experiments (window complete, sparse data)",
-      "seconds": 0.651,
-      "sql_statements": 800,
-      "peak_rss_mb": 216.6,
+      "seconds": 0.566,
+      "sql_statements": 900,
+      "peak_rss_mb": 250.6,
       "detail": {
         "decisions": {
           "insufficient_evidence": 100
