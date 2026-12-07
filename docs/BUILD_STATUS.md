@@ -1,8 +1,8 @@
 # RankSEO — build status
 
-Last updated: 2026-12-07 (third session — Batch 2 Phase 4). Branch:
-`feat/batch-2-phases-4-6` (branched from `feat/batch-1-phases-1-3`, PR #1,
-which is still open/unmerged).
+Last updated: 2026-12-07 (third session — Batch 2, all three phases).
+Branch: `feat/batch-2-phases-4-6` (branched from `feat/batch-1-phases-1-3`,
+PR #1, which is still open/unmerged).
 
 This file is the resume point for the next coding agent. It records what is
 **actually built and verified**, what is partial, and what has not been started.
@@ -20,9 +20,80 @@ observed in this session.
 | 1 | Phase 3 — Keyword & opportunity intelligence | **Done** (backend + UI) |
 | 2 | Phase 4 — Adaptive metadata engine | **Done** (backend + UI), see below |
 | 2 | Phase 5 — Publishing connector | **Done** (backend + SDK + UI), see below |
-| 2 | Phase 6 — Experimentation & learning | Not yet started this session |
+| 2 | Phase 6 — Experimentation & learning | **Done** (backend + UI), see below |
 
-## Batch 2 — Phase 5 (this session)
+## Batch 2 — Phase 6 (this session)
+
+**What was built**: `rankseo/experiments/` — `metrics.py` (aggregates real
+`search_page_daily` data over a date window using the identical
+impression-weighted CTR/position rule Phase 3/4 already use);
+`statistics.py` (a plain two-proportion z-test, `math.erf` only, no
+SciPy/NumPy dependency, with every threshold a documented engineering
+default); `contamination.py` (a position-shift heuristic and a check that
+no control-group page itself changed during the observation window, either
+of which forces `experiment_compromised` regardless of the numbers);
+`experiments.py` (experiment creation, deriving baseline/observation
+windows from the metadata version's actual `deployed_at`); `engine.py`
+(orchestrates window-completeness → metrics → contamination → decision →
+learning update → adaptive action); `actions.py` (maps a decision to
+retain/restore/extend/regenerate/investigate/pause, reusing Phase 5's exact
+double opt-in for automatic application, plus a churn guard that forces
+`pause` after 3 consecutive non-improved outcomes on the same page);
+`learning.py` (a per-site, never-cross-tenant knowledge base with neutral
+defaults when sparse). 4 new tables + 1 clean migration (`3951dadb17f5`,
+verified zero-drift). A new `/sites/{id}/experiments` + `/sites/{id}/learning`
+API surface, a new `experiment_sweep` background job, and a new
+`sweep-experiments` CLI command meant to be driven by host cron (consistent
+with Batch 1's documented no-in-process-beat-scheduler decision). Two new
+screens, `/experiments` and `/learning`, both promoted from "Planned" to
+real, following the existing design system.
+
+**The 8 named deterministic test scenarios the build contract asks for**
+are implemented as real, passing unit tests
+(`test_experimentation_engine.py::TestEightScenarios`): genuine
+improvement, decline, no effect, low sample, **seasonal interference**
+(the scenario that demonstrates *why* the controlled-group mode exists: a
+single-page-observational read of a shared site-wide lift says "improved";
+the controlled-group read of the identical data, with a matched control
+group showing the same lift, correctly nets it out to "no meaningful
+difference"), ranking/position changes (caught by contamination detection,
+overriding what the raw CTR numbers alone would say), incomplete/missing
+data, and control-group contamination. None of these — or any other
+synthetic/deterministic test in this suite — is ever presented as proof of
+a real-world search outcome; see docs/EXPERIMENTATION_ENGINE.md.
+
+**Tests**: 26 new backend tests covering the 8 scenarios, the
+position-shift and control-contamination overrides, window-completeness
+and window-extension behaviour, the full improved→retain and
+declined→restore lifecycles (both with and without automation authorised),
+the guarantee that a compromised run never counts as clean evidence either
+way, per-site learning isolation, the churn guard, and the full
+create→evaluate→list API/tenancy journey (role checks, cross-tenant 404s).
+**Totals after Phase 6: 603 backend tests pass**, ruff clean, 0 migration
+drift, `npx tsc --noEmit` clean, `npx vitest run` 22/22 (web), `next build`
+succeeds for all 15 routes including `/experiments` and `/learning`.
+
+**Two real bugs found while writing these tests** (not test-script bugs):
+(1) `Experiment`-dependent cross-session queries needed `MetadataVersion
+.deployed_at` (a `datetime`) compared against `Experiment.observation_start`
+(a `date`) in `contamination.py` — the same naive/aware-style mismatch
+class as a Phase 4 bug from the previous session — fixed by converting to a
+UTC-aware `datetime` before the comparison. (2) None of the actual engine
+logic needed a second fix; the only other failures found while testing were
+genuine test-fixture bugs (a hardcoded workspace slug colliding across two
+sites seeded in the same test, and an API-registered site using a
+`.rankseo.test` hostname that the Phase 1 "fixture origins need a demo
+workspace" guard correctly rejected) — both fixed in the test file, not the
+implementation.
+
+**Not built in this batch, by design**: the Phase 4 generator does not yet
+consult the learning engine's `preference_score` (the accessor exists and
+is tested; wiring it into Phase 4's already-tested strategy-priority logic
+is deferred to avoid regressing committed, passing code under this batch's
+time budget — see docs/LEARNING_ENGINE.md); there is no in-process beat
+scheduler (cron-driven by design, consistent with Batch 1's architecture).
+
+## Batch 2 — Phase 5 (previous session)
 
 **What was built**: `rankseo/publish/` (Ed25519 `signing.py` reusing the
 existing `cryptography` dependency — no new package; `manifests.py`

@@ -902,3 +902,68 @@ export interface PublishResult {
   policy_allowed: boolean;
   policy_reasons: string[];
 }
+
+// ===========================================================================
+// Batch 2 — Phase 6: experimentation and continuous learning
+// ===========================================================================
+export type ExperimentDecision =
+  | "improved"
+  | "declined"
+  | "no_meaningful_difference"
+  | "insufficient_evidence"
+  | "experiment_compromised"
+  | "continue_monitoring";
+
+export type ExperimentStatus = "measuring" | "evaluated" | "concluded" | "compromised" | "cancelled";
+
+export interface ExperimentEvaluation {
+  id: string;
+  decision: ExperimentDecision;
+  effect_size: number | null;
+  z_score: number | null;
+  confidence: string;
+  contamination_flags: string[];
+  evidence: Record<string, unknown>;
+  rule_version: string;
+  proposed_action: string | null;
+  action_status: "pending" | "applied" | "dismissed";
+  action_note: string | null;
+  action_applied_at: string | null;
+  created_at: string;
+}
+
+export interface Experiment {
+  id: string;
+  site_id: string;
+  page_id: string;
+  page_url: string | null;
+  recommendation_id: string | null;
+  metadata_version_id: string | null;
+  experiment_type: string;
+  mode: "controlled_group" | "single_page_observational";
+  status: ExperimentStatus;
+  baseline_start: string;
+  baseline_end: string;
+  observation_start: string;
+  observation_end: string;
+  observation_days: number;
+  consecutive_non_improved_count: number;
+  concluded_at: string | null;
+  created_at: string;
+  updated_at: string;
+  latest_evaluation: ExperimentEvaluation | null;
+}
+
+export interface LearningRecord {
+  id: string;
+  site_id: string;
+  dimension_type: "strategy" | "page_category";
+  dimension_key: string;
+  improved_count: number;
+  declined_count: number;
+  no_effect_count: number;
+  compromised_count: number;
+  preference_score: number;
+  confidence: string;
+  updated_at: string;
+}

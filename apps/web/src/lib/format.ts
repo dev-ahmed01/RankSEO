@@ -239,6 +239,31 @@ export function recommendationStatusTone(
   return RECOMMENDATION_STATUS_TONE[status] ?? "neutral";
 }
 
+const EXPERIMENT_DECISION_TONE: Record<string, "neutral" | "accent" | "positive" | "negative" | "caution"> = {
+  improved: "positive",
+  declined: "negative",
+  no_meaningful_difference: "neutral",
+  insufficient_evidence: "neutral",
+  experiment_compromised: "caution",
+  continue_monitoring: "accent",
+};
+
+export function experimentDecisionTone(decision: string): "neutral" | "accent" | "positive" | "negative" | "caution" {
+  return EXPERIMENT_DECISION_TONE[decision] ?? "neutral";
+}
+
+const EXPERIMENT_STATUS_TONE: Record<string, "neutral" | "accent" | "positive" | "negative" | "caution"> = {
+  measuring: "accent",
+  evaluated: "accent",
+  concluded: "positive",
+  compromised: "caution",
+  cancelled: "neutral",
+};
+
+export function experimentStatusTone(status: string): "neutral" | "accent" | "positive" | "negative" | "caution" {
+  return EXPERIMENT_STATUS_TONE[status] ?? "neutral";
+}
+
 /** Lower average position is better, so a negative delta is an improvement. */
 export function changeTone(
   value: number | null | undefined,

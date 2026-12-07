@@ -7,6 +7,7 @@ Commands
 ``seed-demo``      create the two labelled demonstration workspaces
 ``seed-scale``     add synthetic pages/queries for the scalability smoke test
 ``run-jobs``       drain the job queue once (useful without a long-running worker)
+``sweep-experiments``  evaluate every site's due experiments (run from cron)
 ``check-config``   report configuration problems, with production rules applied
 ``routes``         list every API route
 """
@@ -184,6 +185,43 @@ def cmd_run_jobs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sweep_experiments(args: argparse.Namespace) -> int:
+    """Enqueue (and, unless --no-drain, immediately run) an experiment
+    sweep for every site that has at least one measuring experiment.
+
+    Meant to be invoked by a host-level cron job — see
+    docs/EXPERIMENTATION_ENGINE.md for the recommended cadence. Consistent
+    with Batch 1's documented architecture decision not to run an
+    in-process Celery/Redis-style beat scheduler.
+    """
+    from .jobs import DuplicateJobError, enqueue
+    from .models import EXPERIMENT_STATUS_MEASURING, Experiment, Site
+    from .tasks import JOB_EXPERIMENT_SWEEP
+
+    queued = 0
+    with session_scope() as session:
+        site_ids = {
+            row[0] for row in session.execute(
+                select(Experiment.site_id).where(Experiment.status == EXPERIMENT_STATUS_MEASURING).distinct()
+            ).all()
+        }
+        for site_id in site_ids:
+            site = session.get(Site, site_id)
+            if site is None:
+                continue
+            try:
+                enqueue(session, kind=JOB_EXPERIMENT_SWEEP, workspace_id=site.workspace_id, site_id=site.id, payload={})
+                queued += 1
+            except DuplicateJobError:
+                pass
+        session.commit()
+    print(f"queued {queued} experiment sweep job(s) across {len(site_ids)} site(s) with measuring experiments")
+    if not args.no_drain:
+        count = drain(max_jobs=args.max_jobs)
+        print(f"executed {count} job(s)")
+    return 0
+
+
 def cmd_check_config(args: argparse.Namespace) -> int:
     problems: list[str] = []
     try:
@@ -300,6 +338,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("run-jobs", help="drain the job queue once")
     p.add_argument("--max-jobs", type=int, default=100)
     p.set_defaults(func=cmd_run_jobs)
+
+    p = sub.add_parser("sweep-experiments", help="evaluate every site's due experiments (run from cron)")
+    p.add_argument("--max-jobs", type=int, default=100)
+    p.add_argument("--no-drain", action="store_true", help="only enqueue; let a separate worker process the jobs")
+    p.set_defaults(func=cmd_sweep_experiments)
 
     p = sub.add_parser("check-config", help="report configuration problems")
     p.add_argument("--strict", action="store_true", help="exit non-zero if production checks would fail")

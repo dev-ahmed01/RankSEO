@@ -721,6 +721,53 @@ def metadata_generation(context: JobContext) -> dict[str, Any]:
     }
 
 
+JOB_EXPERIMENT_SWEEP = "experiment_sweep"
+
+
+@register(JOB_EXPERIMENT_SWEEP)
+def experiment_sweep(context: JobContext) -> dict[str, Any]:
+    """Re-evaluates every not-yet-decided experiment for a site: those whose
+    observation window just completed get a real decision; those still too
+    sparse get their window extended and are picked up again next sweep.
+    Meant to be triggered on a schedule (see docs/EXPERIMENTATION_ENGINE.md
+    for the recommended cron cadence) or on demand from the Experiments UI.
+    """
+    from .experiments.engine import run_evaluation
+    from .models import EXPERIMENT_STATUS_MEASURING, Experiment
+
+    site = _require_site(context)
+    session = context.session
+    experiments = list(
+        session.execute(select(Experiment).where(Experiment.site_id == site.id, Experiment.status == EXPERIMENT_STATUS_MEASURING)).scalars()
+    )
+    total = len(experiments)
+    evaluated = 0
+    decisions: dict[str, int] = {}
+    failed: list[dict[str, str]] = []
+
+    for index, experiment in enumerate(experiments):
+        context.raise_if_cancelled()
+        try:
+            evaluation = run_evaluation(session, experiment=experiment)
+            decisions[evaluation.decision] = decisions.get(evaluation.decision, 0) + 1
+            evaluated += 1
+            session.commit()
+        except Exception as exc:  # noqa: BLE001 - one experiment's failure must not abort the sweep
+            session.rollback()
+            failed.append({"experiment_id": experiment.id, "error": f"{type(exc).__name__}: {exc}"})
+            log.warning("experiment evaluation failed for %s: %s", experiment.id, exc)
+        context.set_progress((index + 1) / max(total, 1), f"Evaluated {index + 1} of {total} experiment(s)")
+
+    record_audit(
+        session, workspace_id=site.workspace_id, **_job_actor(context), action="experiments.sweep_completed",
+        target_type="site", target_id=site.id,
+        summary=f"Experiment sweep: {evaluated} evaluated, {len(failed)} failed",
+        metadata={"total": total, "decisions": decisions},
+    )
+    session.commit()
+    return {"total": total, "evaluated": evaluated, "decisions": decisions, "failed": failed}
+
+
 ALL_JOB_KINDS = (
     JOB_SITE_CRAWL,
     JOB_SITE_VERIFY,
@@ -728,17 +775,20 @@ ALL_JOB_KINDS = (
     JOB_CSV_IMPORT,
     JOB_OPPORTUNITY_RUN,
     JOB_METADATA_GENERATION,
+    JOB_EXPERIMENT_SWEEP,
 )
 
 __all__ = [
     "ALL_JOB_KINDS",
     "JOB_CSV_IMPORT",
+    "JOB_EXPERIMENT_SWEEP",
     "JOB_GSC_SYNC",
     "JOB_METADATA_GENERATION",
     "JOB_OPPORTUNITY_RUN",
     "JOB_SITE_CRAWL",
     "JOB_SITE_VERIFY",
     "csv_import",
+    "experiment_sweep",
     "gsc_sync",
     "ingest_module",
     "metadata_generation",

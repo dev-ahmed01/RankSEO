@@ -1426,3 +1426,193 @@ class DeploymentVerificationResult(Base):
     passed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     issues: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     error: Mapped[str | None] = mapped_column(Text)
+
+
+# ===========================================================================
+# Batch 2 — Phase 6: experimentation and continuous learning
+#
+# No external statistics package: every test in this module is a plain
+# two-proportion z-test implemented in rankseo/experiments/statistics.py.
+# No experiment here ever claims a synthetic/simulated result as proof of a
+# real-world ranking outcome — see docs/EXPERIMENTATION_ENGINE.md.
+# ===========================================================================
+EXPERIMENT_TYPE_TITLE = "title"
+EXPERIMENT_TYPE_DESCRIPTION = "description"
+EXPERIMENT_TYPE_COMBINED = "combined"
+EXPERIMENT_TYPE_KEYWORD = "keyword"
+EXPERIMENT_TYPE_GEO = "geo"
+EXPERIMENT_TYPE_COMMERCIAL_INTENT = "commercial_intent"
+EXPERIMENT_TYPE_BENEFIT_LED = "benefit_led"
+EXPERIMENT_TYPES = (
+    EXPERIMENT_TYPE_TITLE, EXPERIMENT_TYPE_DESCRIPTION, EXPERIMENT_TYPE_COMBINED, EXPERIMENT_TYPE_KEYWORD,
+    EXPERIMENT_TYPE_GEO, EXPERIMENT_TYPE_COMMERCIAL_INTENT, EXPERIMENT_TYPE_BENEFIT_LED,
+)
+
+MODE_CONTROLLED_GROUP = "controlled_group"
+MODE_SINGLE_PAGE_OBSERVATIONAL = "single_page_observational"
+EXPERIMENT_MODES = (MODE_CONTROLLED_GROUP, MODE_SINGLE_PAGE_OBSERVATIONAL)
+
+EXPERIMENT_STATUS_MEASURING = "measuring"
+EXPERIMENT_STATUS_EVALUATED = "evaluated"
+EXPERIMENT_STATUS_CONCLUDED = "concluded"
+EXPERIMENT_STATUS_COMPROMISED = "compromised"
+EXPERIMENT_STATUS_CANCELLED = "cancelled"
+EXPERIMENT_STATUSES = (
+    EXPERIMENT_STATUS_MEASURING, EXPERIMENT_STATUS_EVALUATED, EXPERIMENT_STATUS_CONCLUDED,
+    EXPERIMENT_STATUS_COMPROMISED, EXPERIMENT_STATUS_CANCELLED,
+)
+
+GROUP_ROLE_TREATMENT = "treatment"
+GROUP_ROLE_CONTROL = "control"
+
+DECISION_IMPROVED = "improved"
+DECISION_DECLINED = "declined"
+DECISION_NO_MEANINGFUL_DIFFERENCE = "no_meaningful_difference"
+DECISION_INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+DECISION_EXPERIMENT_COMPROMISED = "experiment_compromised"
+DECISION_CONTINUE_MONITORING = "continue_monitoring"
+DECISIONS = (
+    DECISION_IMPROVED, DECISION_DECLINED, DECISION_NO_MEANINGFUL_DIFFERENCE, DECISION_INSUFFICIENT_EVIDENCE,
+    DECISION_EXPERIMENT_COMPROMISED, DECISION_CONTINUE_MONITORING,
+)
+# Decisions substantial enough to feed the learning engine. InsufficientEvidence
+# and ContinueMonitoring are deliberately excluded: "update preferences only
+# from sufficiently supported outcomes."
+LEARNING_ELIGIBLE_DECISIONS = (
+    DECISION_IMPROVED, DECISION_DECLINED, DECISION_NO_MEANINGFUL_DIFFERENCE, DECISION_EXPERIMENT_COMPROMISED,
+)
+
+ACTION_RETAIN = "retain"
+ACTION_RESTORE = "restore"
+ACTION_EXTEND = "extend"
+ACTION_REGENERATE = "regenerate"
+ACTION_INVESTIGATE = "investigate"
+ACTION_PAUSE = "pause"
+ACTIONS = (ACTION_RETAIN, ACTION_RESTORE, ACTION_EXTEND, ACTION_REGENERATE, ACTION_INVESTIGATE, ACTION_PAUSE)
+
+ACTION_STATUS_PENDING = "pending"
+ACTION_STATUS_APPLIED = "applied"
+ACTION_STATUS_DISMISSED = "dismissed"
+
+LEARNING_DIMENSION_STRATEGY = "strategy"
+LEARNING_DIMENSION_PAGE_CATEGORY = "page_category"
+
+
+class Experiment(Base, TimestampMixin):
+    """One measured change to one page: either observed alone
+    (single_page_observational) or alongside a matched, untouched control
+    group (controlled_group) to net out a site-wide or seasonal trend that
+    would otherwise be mistaken for the change's own effect."""
+
+    __tablename__ = "experiments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_experiments_page_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_experiments_id_workspace_id"),
+        Index("ix_experiments_site_id_status", "site_id", "status"),
+        Index("ix_experiments_site_id_page_id", "site_id", "page_id"),
+        CheckConstraint("experiment_type in " + str(EXPERIMENT_TYPES), name="experiment_type_valid"),
+        CheckConstraint("mode in " + str(EXPERIMENT_MODES), name="experiment_mode_valid"),
+        CheckConstraint("status in " + str(EXPERIMENT_STATUSES), name="experiment_status_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    recommendation_id: Mapped[str | None] = mapped_column(String(32))
+    metadata_version_id: Mapped[str | None] = mapped_column(String(32))
+    experiment_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    mode: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=EXPERIMENT_STATUS_MEASURING, nullable=False)
+    baseline_start: Mapped[date] = mapped_column(Date, nullable=False)
+    baseline_end: Mapped[date] = mapped_column(Date, nullable=False)
+    observation_start: Mapped[date] = mapped_column(Date, nullable=False)
+    observation_end: Mapped[date] = mapped_column(Date, nullable=False)
+    observation_days: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+    concluded_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    consecutive_non_improved_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class ExperimentGroupMember(Base):
+    """A page's role (treatment or control) in a controlled_group
+    experiment. Control pages must never themselves change during the
+    observation window — see contamination.py."""
+
+    __tablename__ = "experiment_group_members"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["experiment_id", "workspace_id"], ["experiments.id", "experiments.workspace_id"], ondelete="CASCADE",
+            name="fk_experiment_group_members_experiment_id_workspace_id",
+        ),
+        UniqueConstraint("experiment_id", "page_id", name="uq_experiment_group_members_experiment_page"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    experiment_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+
+
+class ExperimentEvaluation(Base):
+    """One run of the statistical decision engine for one experiment.
+    Re-run on new data or a manual trigger; every run is kept (never
+    overwritten) so the decision history is auditable."""
+
+    __tablename__ = "experiment_evaluations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["experiment_id", "workspace_id"], ["experiments.id", "experiments.workspace_id"], ondelete="CASCADE",
+            name="fk_experiment_evaluations_experiment_id_workspace_id",
+        ),
+        Index("ix_experiment_evaluations_experiment_id", "experiment_id"),
+        CheckConstraint("decision in " + str(DECISIONS), name="experiment_decision_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    experiment_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    decision: Mapped[str] = mapped_column(String(30), nullable=False)
+    effect_size: Mapped[float | None] = mapped_column(Float)
+    z_score: Mapped[float | None] = mapped_column(Float)
+    confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)
+    contamination_flags: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    proposed_action: Mapped[str | None] = mapped_column(String(20))
+    action_status: Mapped[str] = mapped_column(String(20), default=ACTION_STATUS_PENDING, nullable=False)
+    action_note: Mapped[str | None] = mapped_column(Text)
+    action_applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    action_applied_by_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class LearningRecord(Base, TimestampMixin):
+    """The per-site knowledge base: deterministic tallies of how a given
+    strategy or page category has actually performed on *this* site,
+    never transferred across tenants. ``preference_score`` is purely
+    informational in this batch (surfaced on the Learning Intelligence
+    dashboard) and is not yet consulted by the Phase 4 generator — see
+    docs/LEARNING_ENGINE.md for why that wiring is deferred."""
+
+    __tablename__ = "learning_records"
+    __table_args__ = (
+        UniqueConstraint("site_id", "dimension_type", "dimension_key", name="uq_learning_records_site_dimension"),
+        Index("ix_learning_records_site_id", "site_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    dimension_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    dimension_key: Mapped[str] = mapped_column(String(60), nullable=False)
+    improved_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    declined_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    no_effect_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    compromised_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    preference_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)

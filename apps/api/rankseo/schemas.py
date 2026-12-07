@@ -1003,3 +1003,76 @@ class ConnectorAckRequest(BaseModel):
     version_number: int
     applied: bool
     detail: dict[str, Any] | None = None
+
+
+# ===========================================================================
+# Batch 2 — Phase 6: experimentation and continuous learning
+# ===========================================================================
+class ExperimentGroupMemberOut(ApiModel):
+    page_id: str
+    role: str
+
+
+class ExperimentEvaluationOut(ApiModel):
+    id: str
+    decision: str
+    effect_size: float | None
+    z_score: float | None
+    confidence: str
+    contamination_flags: list[str]
+    evidence: dict[str, Any]
+    rule_version: str
+    proposed_action: str | None
+    action_status: str
+    action_note: str | None
+    action_applied_at: datetime | None
+    created_at: datetime
+
+
+class ExperimentOut(ApiModel):
+    id: str
+    site_id: str
+    page_id: str
+    page_url: str | None = None
+    recommendation_id: str | None
+    metadata_version_id: str | None
+    experiment_type: str
+    mode: str
+    status: str
+    baseline_start: date
+    baseline_end: date
+    observation_start: date
+    observation_end: date
+    observation_days: int
+    consecutive_non_improved_count: int
+    concluded_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    latest_evaluation: ExperimentEvaluationOut | None = None
+
+
+class CreateExperimentRequest(BaseModel):
+    page_id: str
+    metadata_version_id: str
+    experiment_type: Literal["title", "description", "combined", "keyword", "geo", "commercial_intent", "benefit_led"]
+    mode: Literal["controlled_group", "single_page_observational"] = "single_page_observational"
+    control_page_ids: list[str] = Field(default_factory=list, max_length=50)
+    observation_days: int = Field(default=28, ge=7, le=180)
+
+
+class EvaluateExperimentRequest(BaseModel):
+    auto_apply: bool | None = None
+
+
+class LearningRecordOut(ApiModel):
+    id: str
+    site_id: str
+    dimension_type: str
+    dimension_key: str
+    improved_count: int
+    declined_count: int
+    no_effect_count: int
+    compromised_count: int
+    preference_score: float
+    confidence: str
+    updated_at: datetime
