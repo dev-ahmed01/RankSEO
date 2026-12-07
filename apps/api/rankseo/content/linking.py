@@ -20,7 +20,13 @@ from sqlalchemy.orm import Session
 from ..db import utcnow
 from ..intelligence.relevance import BusinessFacts
 from ..models import InternalLinkRecommendation, Page, PageLink, Site
-from .graph import page_excluded_reasons, page_is_linkable_target, topic_similarity
+from .graph import (
+    MAX_CANDIDATES_BEFORE_PRUNING,
+    build_token_index,
+    page_excluded_reasons,
+    page_is_linkable_target,
+    similarity_from_tokens,
+)
 
 RULE_VERSION = "internal-linking-2026.01"
 MIN_SIMILARITY = 0.12
@@ -54,7 +60,44 @@ class LinkOutcome:
     graph_stats: LinkGraphStats
 
 
+def _rank_candidates(
+    destination: Page, candidate_ids: set[str], pages_by_id: dict[str, Page], index, existing_links: set[tuple[str, str]],
+) -> list[tuple[float, Page]]:
+    destination_tokens = index.tokens_by_page.get(destination.id, frozenset())
+    ranked: list[tuple[float, Page]] = []
+    for source_id in candidate_ids:
+        if (source_id, destination.id) in existing_links:
+            continue
+        source = pages_by_id.get(source_id)
+        if source is None:
+            continue
+        similarity = similarity_from_tokens(index.tokens_by_page.get(source_id, frozenset()), destination_tokens)
+        if similarity >= MIN_SIMILARITY:
+            ranked.append((similarity, source))
+    # Candidate retrieval goes through an inverted index keyed by a set,
+    # whose iteration order is not guaranteed - sorting by page id as a
+    # secondary key (not insertion/discovery order) keeps the result
+    # deterministic across runs even when two candidates tie exactly on
+    # similarity, which an unordered-set-driven scan alone would not.
+    ranked.sort(key=lambda item: (-item[0], item[1].id))
+    return ranked
+
+
 def detect_internal_link_opportunities(session: Session, *, site: Site, trigger: str = "manual") -> LinkOutcome:
+    """Candidate generation uses an inverted token index
+    (``content.graph.build_token_index``) rather than comparing every
+    weakly-linked page against every other eligible page. This is exact,
+    not approximate, for any page pair that shares at least one token:
+    ``similarity_from_tokens`` is 0.0 whenever two token sets have no
+    intersection (both Jaccard and containment are 0), so restricting
+    comparisons to pages sharing a token can never omit a pair that would
+    have scored above ``MIN_SIMILARITY`` anyway. The only approximate step
+    is the high-frequency-token-pruning fallback, which only engages when
+    a destination's candidate set is implausibly large (every page on the
+    site sharing some generic term) - see
+    docs/CONTENT_INTELLIGENCE.md for the measured precision/recall cost
+    of that fallback specifically.
+    """
     facts = BusinessFacts.from_profile(site.business_profile)
     pages = list(
         session.execute(
@@ -63,6 +106,7 @@ def detect_internal_link_opportunities(session: Session, *, site: Site, trigger:
     )
     graph_stats = compute_link_graph_stats(pages)
     eligible = [p for p in pages if page_is_linkable_target(p)]
+    pages_by_id = {p.id: p for p in eligible}
 
     existing_links: set[tuple[str, str]] = {
         (row.from_page_id, row.to_page_id)
@@ -72,6 +116,14 @@ def detect_internal_link_opportunities(session: Session, *, site: Site, trigger:
             )
         ).all()
     }
+    existing_recommendations = {
+        (row.source_page_id, row.destination_page_id): row
+        for row in session.execute(
+            select(InternalLinkRecommendation).where(
+                InternalLinkRecommendation.site_id == site.id, InternalLinkRecommendation.workspace_id == site.workspace_id
+            )
+        ).scalars()
+    }
 
     weak_candidates = [
         p for p in eligible
@@ -80,31 +132,22 @@ def detect_internal_link_opportunities(session: Session, *, site: Site, trigger:
     weak_targets = [p for p in weak_candidates if not page_excluded_reasons(p, facts)]
     skipped_excluded = len(weak_candidates) - len(weak_targets)
 
+    index = build_token_index(eligible)
+
     created = updated = 0
     now = utcnow()
     for destination in weak_targets:
-        candidates = []
-        for source in eligible:
-            if source.id == destination.id:
-                continue
-            if (source.id, destination.id) in existing_links:
-                continue
-            similarity = topic_similarity(source, destination)
-            if similarity < MIN_SIMILARITY:
-                continue
-            candidates.append((similarity, source))
-        candidates.sort(key=lambda item: -item[0])
+        candidate_ids = index.candidates_for(destination.id)
+        if len(candidate_ids) > MAX_CANDIDATES_BEFORE_PRUNING:
+            # Approximate fallback: only reached when the exact candidate
+            # set is implausibly large (see module docstring).
+            candidate_ids = index.candidates_for(destination.id, prune_high_frequency=True)
+        ranked = _rank_candidates(destination, candidate_ids, pages_by_id, index, existing_links)
 
-        for similarity, source in candidates[:MAX_RECOMMENDATIONS_PER_TARGET]:
+        for similarity, source in ranked[:MAX_RECOMMENDATIONS_PER_TARGET]:
             business_relevance = round(max(0.0, 1.0 - min(1.0, destination.depth / 10)), 4)
             estimated_benefit = round(similarity * 0.6 + business_relevance * 0.4, 4)
-            existing = session.execute(
-                select(InternalLinkRecommendation).where(
-                    InternalLinkRecommendation.site_id == site.id,
-                    InternalLinkRecommendation.source_page_id == source.id,
-                    InternalLinkRecommendation.destination_page_id == destination.id,
-                )
-            ).scalar_one_or_none()
+            existing = existing_recommendations.get((source.id, destination.id))
             is_new = existing is None
             rec = existing or InternalLinkRecommendation(
                 workspace_id=site.workspace_id, site_id=site.id,
@@ -126,6 +169,7 @@ def detect_internal_link_opportunities(session: Session, *, site: Site, trigger:
             rec.last_evaluated_at = now
             if is_new:
                 session.add(rec)
+                existing_recommendations[(source.id, destination.id)] = rec
                 created += 1
             else:
                 updated += 1

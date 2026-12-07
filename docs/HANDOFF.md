@@ -2,8 +2,12 @@
 
 Read `docs/BUILD_STATUS.md` first — it has the verified test results and
 the honest list of what's missing. This file is about *how the pieces fit
-together*, for whoever picks up Batch 3 (Phases 7-9) or finishes a Batch
-1/2 gap first.
+together*, for whoever picks up Batch 4 (Phases 10-12, per CLAUDE.md) or
+finishes a Batch 1/2/3 gap first. Batch 3 (Phases 7-9: Technical SEO,
+Content/Internal Linking Intelligence, Competitor/Geographic/AI Search
+Intelligence) is complete — see `docs/BATCH_3_IMPLEMENTATION.md` for its
+own overview and the "Batch 3 orientation" section below for what a
+Batch 4 agent specifically needs to know before touching this code.
 
 ## Orientation: read these before touching anything
 
@@ -61,7 +65,7 @@ together*, for whoever picks up Batch 3 (Phases 7-9) or finishes a Batch
   place a statistical decision becomes a next step; the churn guard
   (`CHURN_LIMIT` in `scheduling.py`) lives there too.
 
-## Integration points still open for Batch 3
+## Integration points closed since Batch 2 (now history)
 
 - **The learning engine *is now* consulted by the generator (closed in
   Batch 2.1).** `rankseo/experiments/learning.py::strategy_ranking_adjustment`
@@ -86,16 +90,40 @@ together*, for whoever picks up Batch 3 (Phases 7-9) or finishes a Batch
   later batch needs a CMS connector, start from `packages/connector-sdk`'s
   existing `ConnectorClient` and write a new adapter around it — don't fork
   the SDK.
-- **Phase 7-9 (technical SEO fixes, content/internal links, competitor/
-  geo/AI search intelligence)** haven't started. The crawler's existing
-  issue detection (`Page.crawl issues`, Phase 2) is the natural data source
-  for "technical SEO fixes"; `QueryCluster`/`ClusterMember` (Phase 3) and
-  the page-category classifier (`optimisation/profile.py::
-  classify_page_category`, Phase 4) are the natural starting points for
-  "content/internal links." Competitor/geo/AI-search intelligence has no
-  existing scaffolding yet — expect to design its data model from scratch,
-  following the same tenant-scoped, provenance-tracked pattern every
-  existing table uses.
+- **Phase 7-9 are now done (Batch 3).** See the "Batch 3 orientation"
+  section below for what actually got built and the one real gotcha it
+  surfaced.
+
+## Batch 3 orientation (Phases 7-9, for whoever picks up Batch 4)
+
+Read `docs/BATCH_3_IMPLEMENTATION.md` first — it has the cross-module
+integration map (Phase 8 reads Phase 7, Phase 9 reads both) and the
+reuse decisions (why `TechnicalIssue` is its own table but
+`content_decay`/`competitive_gap` reuse `Opportunity`). The three
+per-phase docs (`docs/TECHNICAL_SEO_ENGINE.md`,
+`docs/CONTENT_INTELLIGENCE.md` + `docs/INTERNAL_LINKING_ENGINE.md`,
+`docs/COMPETITOR_INTELLIGENCE.md` + `docs/GEOGRAPHIC_INTELLIGENCE.md` +
+`docs/AI_SEARCH_INTELLIGENCE.md`) have the rest.
+
+**The one gotcha worth knowing before writing a fourth all-pairs
+comparison in this codebase**: `rankseo/content/linking.py` originally
+called `topic_similarity(page_a, page_b)` inside an exhaustive loop over
+every (weakly-linked destination, eligible page) pair — fine-looking
+code, catastrophic at scale, because that function rebuilds both pages'
+token sets from raw text (a regex tokeniser call) on every single
+invocation. A 1,850-page benchmark run took 646.87 seconds because of
+exactly this. The fix, `content/graph.py::build_token_index`/
+`TokenIndex`, computes each page's tokens once and retrieves candidates
+through a real inverted index — proven lossless for the normal path,
+not approximate, by `test_linking_performance.py`'s direct brute-force
+comparison. **Any future module that scores many pages/items against
+each other must compute reusable features once per item and look up
+candidates through an index, never call a "compare two things" function
+inside a loop over all pairs without first checking whether that
+function recomputes expensive state internally.** See
+`docs/INTERNAL_LINKING_ENGINE.md`'s "Performance" section for the full
+mechanism, the measured 70.9x speedup, and the one approximate fallback
+path's measured (not assumed) precision/recall.
 
 ## Things that will bite you if you don't know them
 
@@ -162,22 +190,35 @@ together*, for whoever picks up Batch 3 (Phases 7-9) or finishes a Batch
   (900x faster: 12.16us -> 13.4ns/call). If you add a second lookup-style
   method to the SDK, benchmark it the same way before assuming it's cheap.
 
-## Gaps to close before/during Batch 3, in priority order
+## Gaps to close before/during Batch 4, in priority order
 
 See `docs/BUILD_STATUS.md` for the full status table. In order of impact:
 
 1. **Live Google OAuth has never been exercised** (carried over from
-   Batch 1 — still true, reviewed again in Batch 2.1 with no code change
-   needed; see `docs/GSC_OAUTH_REVIEW.md`). If anything in Batch 3 needs a
-   live recrawl signal rather than the CSV/fixture path, this needs doing
-   first.
+   Batch 1 — still true, reviewed again in Batch 2.1 and Batch 3 with no
+   code change needed; see `docs/GSC_OAUTH_REVIEW.md`). If Batch 4 needs
+   a live recrawl signal rather than the CSV/fixture path, this needs
+   doing first.
 2. ~~The learning-engine-to-generator wiring~~ — **done in Batch 2.1.**
 3. ~~The publish-time row lock~~ — **done in Batch 2.1.**
-4. **CI** — fixed in Batch 2.1 (it was never installing `pytest`, so every
-   run failed in ~19s before a single test executed, on both this branch
-   and `feat/batch-1-phases-1-3`); now runs the full 648-test backend
-   suite plus the SDK and web suites, confirmed green via `gh run watch`
-   on both open PRs. Keep it that way as Batch 3 adds more tests.
+4. **CI** — fixed in Batch 2.1 (it was never installing `pytest`); now
+   runs the full 700-test backend suite (as of Batch 3) plus the SDK and
+   web suites, confirmed green via `gh run watch` on every open PR
+   through Batch 3. Keep it that way as Batch 4 adds more tests.
+5. ~~Phases 7-9 (Technical SEO, Content/Internal Linking, Competitor/
+   Geo/AI Search Intelligence)~~ — **done in Batch 3.** See the "Batch 3
+   orientation" section above.
+6. **A typed, fingerprint-checked, rollback-capable content-block
+   publisher** does not exist yet. This is the one concrete thing Batch 3
+   identified as *required* (not merely nice-to-have) before internal
+   link recommendations, content refresh briefs, or any other
+   body-content change could ever move past suggestion-only — see
+   `docs/INTERNAL_LINKING_ENGINE.md`'s "not implemented" note. Natural
+   next step if Batch 4 wants to close this gap: extend Phase 5's
+   manifest protocol with a second, narrowly-scoped manifest entry type
+   for a single named content block (not arbitrary HTML), with the same
+   fingerprint-check-before-apply discipline the SDK already uses for
+   manifest versions.
 
 ## A note on scope discipline
 

@@ -110,6 +110,22 @@ protocol does not have that content-block primitive yet (it publishes
 metadata, not arbitrary body HTML). Building that safely is real new
 scope for Batch 4, not a corner cut here.
 
+### Performance: a real bottleneck found and fixed, not just a design note
+
+The first full-scale benchmark run (1,850 pages) found this function
+took **646.87 seconds** — `topic_similarity` was rebuilding both pages'
+token sets from raw text on every single comparison in an exhaustive
+all-pairs scan. Fixed with an inverted token index
+(`content/graph.py::build_token_index`/`TokenIndex`): each page's tokens
+are computed once, and candidate retrieval goes through token postings
+instead of a full scan — **provably lossless** for any pair sharing at
+least one token, since the similarity formula scores exactly 0.0
+otherwise. A rerun at the identical scale confirmed **9.12 seconds
+(70.9x faster)**. Full detail, the one approximate fallback path's
+measured precision/recall, and the scaling behaviour observed at 5,000
+pages are in `docs/PERFORMANCE_BENCHMARKS.md`'s Batch 3 section and
+`docs/INTERNAL_LINKING_ENGINE.md`.
+
 ## 8.7 — Cannibalisation
 
 Already built in Phase 3 (`intelligence/opportunities.py::_detect_cannibalisation`,
