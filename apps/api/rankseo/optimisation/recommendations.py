@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..audit import record_audit
 from ..db import utcnow
+from ..experiments.learning import LearningAdjustment, strategy_ranking_adjustment
 from ..intelligence.normalise import normalise_query, tokenise
 from ..intelligence.opportunities import TYPE_DUPLICATE_METADATA, TYPE_LOW_CTR, TYPE_MISSING_METADATA
 from ..models import (
@@ -148,6 +149,67 @@ class GenerationOutcome:
     candidates_passed: int
     skipped_strategies: list[str] = field(default_factory=list)
     note: str = ""
+
+
+@dataclass(slots=True)
+class CandidateRanking:
+    """The result of ranking one page's already-generated candidates,
+    kept as its own small, independently-testable unit specifically so
+    the "learning can never rescue a hard-validation failure" guarantee
+    can be proven directly, not just inferred from reading the code."""
+
+    passing: list[MetadataCandidate]
+    best: MetadataCandidate | None
+    by_base_score: MetadataCandidate | None
+    adjustments: dict[str, LearningAdjustment]
+
+    @property
+    def learning_changed_the_outcome(self) -> bool:
+        return bool(self.best and self.by_base_score and self.best.id != self.by_base_score.id)
+
+
+def rank_candidates_with_learning(session: Session, *, site_id: str, candidates: list[MetadataCandidate]) -> CandidateRanking:
+    """Pick the best of ``candidates`` for this page.
+
+    Takes the *full* list, including any that failed hard validation
+    (``status == CANDIDATE_REJECTED``), and filters to ``passing`` as its
+    very first step — a learned preference, however strong, is computed
+    only from ``passing`` and therefore can never bring back a candidate
+    that hard validation already rejected. See
+    ``test_learning_feedback_loop.py::test_hard_validation_always_wins_over_any_learned_preference``
+    for the test that proves this directly rather than by code reading.
+
+    Ranks by quality score first (itself computed purely from business
+    relevance/intent/keyword/readability/factual-accuracy/uniqueness/
+    display-suitability — learning never touches that computation either).
+    A small, bounded, confidence-gated adjustment from this site's own
+    experiment history (``experiments.learning.strategy_ranking_adjustment``)
+    then breaks ties between closely-scored candidates only; see that
+    function's own docs for why it cannot flip a materially
+    better-scoring candidate.
+    """
+    passing = [c for c in candidates if c.status != CANDIDATE_REJECTED]
+    if not passing:
+        return CandidateRanking(passing=[], best=None, by_base_score=None, adjustments={})
+
+    adjustments = {c.id: strategy_ranking_adjustment(session, site_id=site_id, strategy=c.strategy) for c in passing}
+    for candidate in passing:
+        adjustment = adjustments[candidate.id]
+        candidate.score_components = {
+            **candidate.score_components,
+            "learning": {
+                "strategy": adjustment.strategy, "preference_score": round(adjustment.preference_score, 3),
+                "confidence": adjustment.confidence, "sample_size": adjustment.sample_size,
+                "adjustment": round(adjustment.adjustment, 2), "applied": adjustment.applied, "reason": adjustment.reason,
+            },
+        }
+
+    def _effective_score(candidate: MetadataCandidate) -> float:
+        return (candidate.score or 0.0) + adjustments[candidate.id].adjustment
+
+    by_base_score = max(passing, key=lambda c: c.score or 0.0)
+    ranked = sorted(passing, key=lambda c: -_effective_score(c))
+    return CandidateRanking(passing=ranked, best=ranked[0], by_base_score=by_base_score, adjustments=adjustments)
 
 
 def _verified_offers(profile: BusinessProfile | None) -> list[dict[str, str]]:
@@ -331,7 +393,8 @@ def generate_for_page(
             sibling_texts.append(f"{draft.title} {draft.description}")
     session.flush()
 
-    passing = [c for c in candidate_rows if c.status != CANDIDATE_REJECTED]
+    ranking = rank_candidates_with_learning(session, site_id=site.id, candidates=candidate_rows)
+    passing = ranking.passing
     if not passing:
         apply_transition(session, rec, RECOMMENDATION_VALIDATED, note=f"{len(candidate_rows)} candidate(s) generated; all failed hard validation.")
         apply_transition(session, rec, RECOMMENDATION_FAILED, note="Every generated candidate failed hard validation; see each candidate's validation detail.")
@@ -339,13 +402,18 @@ def generate_for_page(
         session.flush()
         return GenerationOutcome(rec, created=True, candidates_generated=len(candidate_rows), candidates_passed=0, skipped_strategies=skipped)
 
-    passing.sort(key=lambda c: -(c.score or 0.0))
-    best = passing[0]
+    best = ranking.best
     best.status = CANDIDATE_SELECTED
     rec.selected_candidate_id = best.id
-    rec.alternative_candidate_ids = [c.id for c in passing[1:]]
+    rec.alternative_candidate_ids = [c.id for c in passing if c.id != best.id]
     rec.quality_score = best.score
     rec.reason = " ".join(p for p in reason_parts if p) + f" Selected strategy: {best.strategy} ({best.rationale})"
+    if ranking.learning_changed_the_outcome:
+        rec.reason += (
+            f" This site's own experiment history nudged the selection away from the highest raw-scoring candidate "
+            f"({ranking.by_base_score.strategy}, score {ranking.by_base_score.score}) toward {best.strategy}: "
+            f"{ranking.adjustments[best.id].reason}"
+        )
 
     risk_factors: list[str] = []
     if best.confidence == "low":

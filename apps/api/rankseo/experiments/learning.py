@@ -6,15 +6,20 @@ site's rows), and a dimension with no history yet gets the neutral default
 (``preference_score=0.0``, ``confidence="insufficient_evidence"``) rather
 than a biased guess.
 
-``preference_score`` is informational in this batch: it is computed,
-persisted, and surfaced on the Learning Intelligence dashboard, but the
-Phase 4 generator does not yet consult it (deliberately — see
-docs/LEARNING_ENGINE.md for why that wiring is left to a later batch rather
-than risking a regression to Phase 4's already-tested strategy-priority
-logic under time pressure).
+``preference_score`` now feeds the Phase 4 generator's candidate ranking
+(see ``optimisation/recommendations.py::generate_for_page`` and
+``strategy_ranking_adjustment`` below) through a small, fixed-magnitude,
+confidence-gated nudge applied only *after* hard validation has already
+run — it can tie-break between already-valid candidates, never resurrect
+one that failed business rules or factual checks. See
+docs/LEARNING_ENGINE.md for the full design and
+``docs/BATCH_2_1_HARDENING.md`` for why this wiring, originally deferred in
+Batch 2, was completed in Batch 2.1.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -97,9 +102,11 @@ def record_outcome(
 
 
 def get_preference(session: Session, *, site_id: str, dimension_type: str, dimension_key: str) -> tuple[float, str]:
-    """Read-through accessor for a future caller (e.g. a later batch's
-    generator wiring). Returns the neutral default when there is no
-    history yet — never biases toward or against an unseen strategy."""
+    """Read-through accessor. Returns the neutral default
+    (``0.0, "insufficient_evidence"``) when there is no history yet for
+    this exact site and dimension — never biases toward or against a
+    strategy this site has not tried, and never reads another tenant's
+    rows (every query here is filtered by ``site_id``)."""
     row = session.execute(
         select(LearningRecord).where(
             LearningRecord.site_id == site_id, LearningRecord.dimension_type == dimension_type,
@@ -109,3 +116,74 @@ def get_preference(session: Session, *, site_id: str, dimension_type: str, dimen
     if row is None:
         return 0.0, "insufficient_evidence"
     return row.preference_score, row.confidence
+
+
+#: The confidence levels (see ``_confidence_for_sample``) at which a
+#: preference is backed by enough samples to influence a ranking decision
+#: at all. "low" (1-2 samples) is deliberately excluded — a single
+#: experiment outcome is noise, not evidence, and must not move anything.
+CONFIDENCE_LEVELS_SUFFICIENT_FOR_RANKING = frozenset({"medium", "high"})
+
+#: The most a learned preference may ever move a candidate's effective
+#: ranking score, on the same 0-100 scale as the quality score itself. Kept
+#: small and fixed (not configurable per site) specifically so historical
+#: results can tie-break between closely-matched candidates but can never
+#: "dominate candidate selection" — a candidate that scores materially
+#: higher on business relevance, intent, keyword relevance, readability,
+#: factual accuracy, uniqueness and display suitability combined always
+#: wins regardless of what this site's history says about its strategy.
+MAX_RANKING_ADJUSTMENT = 5.0
+
+
+@dataclass(slots=True)
+class LearningAdjustment:
+    """One strategy's bounded nudge for one ranking decision, kept
+    alongside the candidate it applied to for full explainability — stored
+    verbatim in ``MetadataCandidate.score_components["learning"]`` by the
+    caller, never silently applied and discarded."""
+
+    strategy: str
+    preference_score: float
+    confidence: str
+    sample_size: int
+    adjustment: float
+    applied: bool
+    reason: str
+
+
+def strategy_ranking_adjustment(session: Session, *, site_id: str, strategy: str) -> LearningAdjustment:
+    """The bounded ranking nudge for one generation strategy on one site,
+    used only to help choose between already-hard-validated, already
+    quality-scored candidates (see
+    ``optimisation/recommendations.py::generate_for_page``) — this function
+    has no way to affect, and is never called before, hard validation or
+    the quality score itself."""
+    row = session.execute(
+        select(LearningRecord).where(
+            LearningRecord.site_id == site_id, LearningRecord.dimension_type == LEARNING_DIMENSION_STRATEGY,
+            LearningRecord.dimension_key == strategy,
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return LearningAdjustment(
+            strategy=strategy, preference_score=0.0, confidence="insufficient_evidence", sample_size=0,
+            adjustment=0.0, applied=False, reason="No experiment history yet for this strategy on this site.",
+        )
+    sample_size = row.improved_count + row.declined_count + row.no_effect_count
+    if row.confidence not in CONFIDENCE_LEVELS_SUFFICIENT_FOR_RANKING:
+        return LearningAdjustment(
+            strategy=strategy, preference_score=row.preference_score, confidence=row.confidence,
+            sample_size=sample_size, adjustment=0.0, applied=False,
+            reason=f"Only {sample_size} sample(s) so far ('{row.confidence}' confidence) — too little to influence ranking yet.",
+        )
+    adjustment = row.preference_score * MAX_RANKING_ADJUSTMENT
+    direction = "helped" if adjustment > 0 else "hurt" if adjustment < 0 else "had no net effect for"
+    return LearningAdjustment(
+        strategy=strategy, preference_score=row.preference_score, confidence=row.confidence, sample_size=sample_size,
+        adjustment=adjustment, applied=True,
+        reason=(
+            f"This site's own experiment history ({row.improved_count} improved / {row.declined_count} declined / "
+            f"{row.no_effect_count} no-effect, {sample_size} sample(s)) shows this strategy has {direction} past "
+            f"changes on this site, worth {adjustment:+.1f} ranking point(s), bounded to ±{MAX_RANKING_ADJUSTMENT:.0f}."
+        ),
+    )
