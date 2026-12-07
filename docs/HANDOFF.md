@@ -63,20 +63,23 @@ together*, for whoever picks up Batch 3 (Phases 7-9) or finishes a Batch
 
 ## Integration points still open for Batch 3
 
-- **The learning engine is not yet consulted by the generator.**
-  `rankseo/experiments/learning.py::get_preference()` is built, tested, and
-  returns a neutral default when there's no history — but nothing calls it
-  from `rankseo/optimisation/generator.py`'s `_STRATEGY_PRIORITY` ordering
-  yet. This was a deliberate scope cut under Batch 2's time budget (see
-  `docs/LEARNING_ENGINE.md`'s "why not" section), not an oversight, and is
-  the most natural first thing to pick up in Batch 3 before starting the
-  larger new phases.
-- **No row-level lock on publish.** `docs/PUBLISHING_SECURITY.md`'s "known
-  limitation" — a `SELECT ... FOR UPDATE`-style lock inside
-  `publish_recommendation` would close a theoretical sub-second
-  concurrent-publish race on the same page. Not exploited by anything in
-  this codebase today, but worth doing before Batch 3 adds more automated
-  publish paths.
+- **The learning engine *is now* consulted by the generator (closed in
+  Batch 2.1).** `rankseo/experiments/learning.py::strategy_ranking_adjustment`
+  feeds `rankseo/optimisation/recommendations.py::rank_candidates_with_learning`,
+  a bounded (±5/100), confidence-gated tie-breaker applied only after hard
+  validation has already filtered the candidate pool — see
+  `docs/LEARNING_ENGINE.md` and `test_learning_feedback_loop.py`. This item
+  from the original Batch 2 handoff is done; no longer open.
+- **Row-level locking on publish is now in place (closed in Batch 2.1).**
+  `publish/deployment.py::lock_site_for_publishing` takes a real
+  `SELECT ... FOR UPDATE` on PostgreSQL before every publish/rollback/
+  freeze-toggle, with deterministic idempotency keys and real unique
+  constraints backing atomic version allocation. Verified against a real
+  `docker compose up -d db` with threaded concurrency tests
+  (`test_concurrency_postgres.py`, all 3 scenarios passing). See
+  `docs/CONCURRENCY_HARDENING.md`. The one residual limitation — the lock
+  is site-wide, not page-wide, during a manifest rebuild — is a throughput
+  trade-off, not a correctness gap, and is documented there.
 - **WordPress/Shopify connector adapters.** The manifest protocol
   (plain HTTP + Ed25519, no framework assumption baked in) was designed to
   support them; only the Next.js/Node SSR example exists. If Batch 3 or a
@@ -137,19 +140,44 @@ together*, for whoever picks up Batch 3 (Phases 7-9) or finishes a Batch
 - **The web app's charts are hand-written SVG, not a library** — follow the
   existing pattern in `components/charts.tsx` rather than reaching for a
   charting dependency.
+- **`enqueue()` only deduplicates a job if you pass an `idempotency_key` —
+  it is silent, not an error, if you forget.** Two Batch 2 call sites
+  (`POST /optimisation/bulk`, `sweep-experiments`) shipped with no key at
+  all, so a double-click or an overlapping cron run could queue a
+  duplicate job, and the `except DuplicateJobError` handler already
+  sitting right next to the call was dead code the whole time. Fixed in
+  Batch 2.1 (`docs/JOB_SCHEDULING.md`) — but if you add a new job-enqueueing
+  call site, grep the existing ones (`crawl:`, `gsc_sync:`, `verify:`,
+  `opportunity_run:`, `import:`, `metadata_generation:`,
+  `experiment_sweep:`) for the pattern and use it; don't assume `enqueue()`
+  protects you by default.
+- **A per-render lookup in a connector/SDK-style client must be O(1), and
+  nothing checks that for you.** `packages/connector-sdk`'s
+  `ConnectorClient.lookup()` did a linear `Array.find()` over every
+  manifest entry — invisible in the 16-test unit suite (small fixtures),
+  but a real, size-dependent cost on every single page render once a site
+  has thousands of pages. Caught only by writing an actual rendering-
+  overhead benchmark (`packages/connector-sdk/scripts/render-overhead-benchmark.mjs`),
+  fixed with a `Map` index rebuilt only when the cache changes
+  (900x faster: 12.16us -> 13.4ns/call). If you add a second lookup-style
+  method to the SDK, benchmark it the same way before assuming it's cheap.
 
 ## Gaps to close before/during Batch 3, in priority order
 
 See `docs/BUILD_STATUS.md` for the full status table. In order of impact:
 
 1. **Live Google OAuth has never been exercised** (carried over from
-   Batch 1 — still true). If anything in Batch 3 needs a live recrawl
-   signal rather than the CSV/fixture path, this needs doing first.
-2. **The learning-engine-to-generator wiring** described above.
-3. **The publish-time row lock** described above.
-4. **CI** (`.github/workflows/ci.yml` exists from Batch 1) — confirm it
-   actually runs the full 619-test backend suite plus the SDK and web
-   suites before Batch 3 adds more tests on top of it.
+   Batch 1 — still true, reviewed again in Batch 2.1 with no code change
+   needed; see `docs/GSC_OAUTH_REVIEW.md`). If anything in Batch 3 needs a
+   live recrawl signal rather than the CSV/fixture path, this needs doing
+   first.
+2. ~~The learning-engine-to-generator wiring~~ — **done in Batch 2.1.**
+3. ~~The publish-time row lock~~ — **done in Batch 2.1.**
+4. **CI** — fixed in Batch 2.1 (it was never installing `pytest`, so every
+   run failed in ~19s before a single test executed, on both this branch
+   and `feat/batch-1-phases-1-3`); now runs the full 648-test backend
+   suite plus the SDK and web suites, confirmed green via `gh run watch`
+   on both open PRs. Keep it that way as Batch 3 adds more tests.
 
 ## A note on scope discipline
 
