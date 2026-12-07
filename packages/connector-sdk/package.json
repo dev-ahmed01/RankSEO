@@ -1,0 +1,32 @@
+{
+  "name": "@rankseo/connector-sdk",
+  "version": "0.1.0",
+  "description": "RankSEO embedded website optimisation connector SDK: fetches a signed metadata manifest and applies it server-side, without shipping any RankSEO code to the browser.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "22.14.0",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

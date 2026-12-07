@@ -1161,3 +1161,268 @@ class OptimisationApproval(Base):
     new_status: Mapped[str] = mapped_column(String(20), nullable=False)
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# ===========================================================================
+# Batch 2 — Phase 5: embedded website optimisation connector
+#
+# Read-only for Batch 1/2: nothing in this phase writes to a customer's
+# website. The connector *pulls* a signed manifest; RankSEO never pushes code
+# or markup to a customer server. See docs/PUBLISHING_SECURITY.md.
+# ===========================================================================
+
+CONNECTOR_FRAMEWORK_NEXTJS = "nextjs"
+CONNECTOR_FRAMEWORK_NODE_SSR = "node_ssr"
+CONNECTOR_FRAMEWORK_CUSTOM_CMS = "custom_cms"
+CONNECTOR_FRAMEWORKS = (CONNECTOR_FRAMEWORK_NEXTJS, CONNECTOR_FRAMEWORK_NODE_SSR, CONNECTOR_FRAMEWORK_CUSTOM_CMS)
+
+CONNECTOR_STATUS_PENDING = "pending"
+CONNECTOR_STATUS_CONNECTED = "connected"
+CONNECTOR_STATUS_ERROR = "error"
+CONNECTOR_STATUS_DISABLED = "disabled"
+
+# Three scoped credential capabilities, exactly separated per the build
+# contract ("Separate read permissions, heartbeat permissions and publishing
+# permissions"). The connector never publishes anything itself — it pulls a
+# manifest (manifest_read) and acknowledges having applied one
+# (ack_write) — so "publishing permission" here means "may acknowledge a
+# deployment", the narrowest write a connector ever performs. The actual
+# decision to publish is RankSEO's own policy engine, never the connector.
+CREDENTIAL_SCOPE_MANIFEST_READ = "manifest_read"
+CREDENTIAL_SCOPE_HEARTBEAT_WRITE = "heartbeat_write"
+CREDENTIAL_SCOPE_ACK_WRITE = "ack_write"
+CREDENTIAL_SCOPES = (CREDENTIAL_SCOPE_MANIFEST_READ, CREDENTIAL_SCOPE_HEARTBEAT_WRITE, CREDENTIAL_SCOPE_ACK_WRITE)
+
+POLICY_MONITOR_ONLY = "monitor_only"
+POLICY_APPROVAL_REQUIRED = "approval_required"
+POLICY_AUTOMATED = "policy_based_automation"
+POLICY_MODES = (POLICY_MONITOR_ONLY, POLICY_APPROVAL_REQUIRED, POLICY_AUTOMATED)
+
+VERSION_PENDING = "pending"
+VERSION_PUBLISHED = "published"
+VERSION_ACKNOWLEDGED = "acknowledged"
+VERSION_VERIFIED = "verified"
+VERSION_ROLLED_BACK = "rolled_back"
+VERSION_FAILED = "failed"
+VERSION_STATES = (
+    VERSION_PENDING, VERSION_PUBLISHED, VERSION_ACKNOWLEDGED, VERSION_VERIFIED,
+    VERSION_ROLLED_BACK, VERSION_FAILED,
+)
+
+DEFAULT_PROTECTED_PATH_PATTERNS = (
+    "/legal*", "/privacy*", "/terms*", "/checkout*", "/payment*", "/billing*",
+    "/login*", "/signin*", "/signup*", "/register*", "/account*", "/admin*", "/api/*",
+)
+
+
+class ConnectorInstallation(Base, TimestampMixin):
+    """One per verified site. Holds the Ed25519 keypair used to sign every
+    manifest for that site; the private key is Fernet-encrypted at rest and
+    never leaves the server (see ``publish/signing.py``)."""
+
+    __tablename__ = "connector_installations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_connector_installations_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", name="uq_connector_installations_site_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    framework: Mapped[str] = mapped_column(String(20), default=CONNECTOR_FRAMEWORK_NEXTJS, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=CONNECTOR_STATUS_PENDING, nullable=False)
+    publishing_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    signing_public_key: Mapped[str] = mapped_column(Text, nullable=False)
+    signing_private_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    signing_key_created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    signing_key_rotated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    current_manifest_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_heartbeat_payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    last_sync_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    emergency_freeze: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    installed_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class ConnectorCredential(Base, TimestampMixin):
+    """A scoped bearer credential. Only ``token_hash`` is stored — the raw
+    token is shown exactly once, at creation, exactly like a session token."""
+
+    __tablename__ = "connector_credentials"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_connector_credentials_site_id_workspace_id",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class PublishingPolicy(Base, TimestampMixin):
+    """One per site. ``mode`` defaults to monitor-only for every new site —
+    automation is never the default and must be explicitly enabled."""
+
+    __tablename__ = "publishing_policies"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_publishing_policies_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", name="uq_publishing_policies_site_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    mode: Mapped[str] = mapped_column(String(30), default=POLICY_MONITOR_ONLY, nullable=False)
+    min_quality_score: Mapped[float] = mapped_column(Float, default=75.0, nullable=False)
+    min_evidence_confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    approved_url_patterns: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    excluded_url_patterns: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    protected_path_patterns: Mapped[list[str]] = mapped_column(
+        default=lambda: list(DEFAULT_PROTECTED_PATH_PATTERNS), nullable=False
+    )
+    max_changes_per_period: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    period_days: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    min_interval_days_between_changes: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    experiment_eligible_only: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    emergency_freeze: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class DeploymentManifest(Base):
+    """The exact signed artifact served to the connector. ``payload`` is
+    stored for audit/replay purposes; the canonical bytes that were actually
+    signed are re-derived deterministically from it (see
+    ``publish/manifests.py::canonical_bytes``), never stored separately, so
+    there is only one way to reconstruct what was signed."""
+
+    __tablename__ = "deployment_manifests"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_deployment_manifests_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "version_number", name="uq_deployment_manifests_site_version"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    signature: Mapped[str] = mapped_column(Text, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class MetadataVersion(Base, TimestampMixin):
+    """Per-page version history: exactly what was published, when, and its
+    current verification state. ``version_number`` matches the
+    ``DeploymentManifest.version_number`` that carried it."""
+
+    __tablename__ = "metadata_versions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_metadata_versions_page_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_metadata_versions_id_workspace_id"),
+        Index("ix_metadata_versions_site_id_page_id", "site_id", "page_id"),
+        Index("ix_metadata_versions_site_id_version_number", "site_id", "version_number"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    page_url_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    recommendation_id: Mapped[str | None] = mapped_column(String(32))
+    candidate_id: Mapped[str | None] = mapped_column(String(32))
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_title: Mapped[str | None] = mapped_column(String(300))
+    previous_description: Mapped[str | None] = mapped_column(String(600))
+    published_title: Mapped[str] = mapped_column(String(300), nullable=False)
+    published_description: Mapped[str] = mapped_column(String(600), nullable=False)
+    approved_by_id: Mapped[str | None] = mapped_column(String(32))
+    approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    deployed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    state: Mapped[str] = mapped_column(String(20), default=VERSION_PENDING, nullable=False)
+    experiment_id: Mapped[str | None] = mapped_column(String(32))
+    verification_result: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    rolled_back_from_id: Mapped[str | None] = mapped_column(String(32))
+    is_rollback: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    google_index_status: Mapped[str] = mapped_column(String(20), default="unknown", nullable=False)
+
+
+class DeploymentEvent(Base):
+    """Append-only connector operational log — manifest fetches, heartbeats,
+    acknowledgements, errors — kept separate from the workspace-wide
+    ``audit_events`` because it is higher-volume and purely per-site."""
+
+    __tablename__ = "deployment_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_deployment_events_site_id_workspace_id",
+        ),
+        Index("ix_deployment_events_site_id_created_at", "site_id", "created_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    credential_id: Mapped[str | None] = mapped_column(String(32))
+    version_number: Mapped[int | None] = mapped_column(Integer)
+    detail: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class DeploymentVerificationResult(Base):
+    """Results of RankSEO's own crawl-based check that a published manifest
+    actually took effect in the customer's server-rendered HTML — via the
+    same SSRF-hardened ``safe_fetch`` the crawler uses, no separate path."""
+
+    __tablename__ = "deployment_verification_results"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["metadata_version_id", "workspace_id"],
+            ["metadata_versions.id", "metadata_versions.workspace_id"], ondelete="CASCADE",
+            name="fk_deployment_verification_results_version_id_workspace_id",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    metadata_version_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    observed_title: Mapped[str | None] = mapped_column(String(300))
+    observed_description: Mapped[str | None] = mapped_column(String(600))
+    title_matches: Mapped[bool | None] = mapped_column(Boolean)
+    description_matches: Mapped[bool | None] = mapped_column(Boolean)
+    canonical_unchanged: Mapped[bool | None] = mapped_column(Boolean)
+    robots_unchanged: Mapped[bool | None] = mapped_column(Boolean)
+    duplicate_or_conflicting: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    passed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    issues: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)

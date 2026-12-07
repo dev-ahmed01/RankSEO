@@ -844,3 +844,162 @@ class MetadataScoringSettingsOut(BaseModel):
 
 class UpdateMetadataScoringSettingsRequest(BaseModel):
     weights: dict[str, float] | None = None
+
+
+# ===========================================================================
+# Batch 2 — Phase 5: embedded website optimisation connector
+# ===========================================================================
+class ConnectorInstallationOut(ApiModel):
+    id: str
+    site_id: str
+    framework: str
+    status: str
+    publishing_enabled: bool
+    signing_public_key: str
+    current_manifest_version: int
+    last_heartbeat_at: datetime | None
+    last_sync_at: datetime | None
+    emergency_freeze: bool
+    created_at: datetime
+
+
+class ConnectorInstallRequest(BaseModel):
+    framework: Literal["nextjs", "node_ssr", "custom_cms"] = "nextjs"
+
+
+class ConnectorCredentialOut(ApiModel):
+    id: str
+    label: str
+    scopes: list[str]
+    token_prefix: str
+    created_at: datetime
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+    expires_at: datetime | None
+
+
+class ConnectorCredentialCreateRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+    scopes: list[Literal["manifest_read", "heartbeat_write", "ack_write"]] = Field(min_length=1, max_length=3)
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class ConnectorCredentialCreatedOut(BaseModel):
+    credential: ConnectorCredentialOut
+    token: str  # shown exactly once; never retrievable again
+
+
+class PublishingPolicyOut(ApiModel):
+    mode: str
+    min_quality_score: float
+    min_evidence_confidence: str
+    approved_url_patterns: list[str]
+    excluded_url_patterns: list[str]
+    protected_path_patterns: list[str]
+    max_changes_per_period: int
+    period_days: int
+    min_interval_days_between_changes: int
+    experiment_eligible_only: bool
+    emergency_freeze: bool
+
+
+class UpdatePublishingPolicyRequest(BaseModel):
+    mode: Literal["monitor_only", "approval_required", "policy_based_automation"] | None = None
+    min_quality_score: float | None = Field(default=None, ge=0, le=100)
+    min_evidence_confidence: Literal["low", "medium", "high"] | None = None
+    approved_url_patterns: list[str] | None = None
+    excluded_url_patterns: list[str] | None = None
+    protected_path_patterns: list[str] | None = None
+    max_changes_per_period: int | None = Field(default=None, ge=1, le=10_000)
+    period_days: int | None = Field(default=None, ge=1, le=365)
+    min_interval_days_between_changes: int | None = Field(default=None, ge=0, le=365)
+    experiment_eligible_only: bool | None = None
+
+
+class MetadataVersionOut(ApiModel):
+    id: str
+    page_id: str
+    page_url: str
+    recommendation_id: str | None
+    version_number: int
+    previous_title: str | None
+    previous_description: str | None
+    published_title: str
+    published_description: str
+    approved_at: datetime | None
+    deployed_at: datetime | None
+    acknowledged_at: datetime | None
+    verified_at: datetime | None
+    state: str
+    is_rollback: bool
+    google_index_status: str
+    verification_result: dict[str, Any]
+
+
+class DeploymentEventOut(ApiModel):
+    id: str
+    event_type: str
+    version_number: int | None
+    detail: dict[str, Any]
+    created_at: datetime
+
+
+class DeploymentVerificationResultOut(ApiModel):
+    id: str
+    checked_at: datetime
+    http_status: int | None
+    observed_title: str | None
+    observed_description: str | None
+    title_matches: bool | None
+    description_matches: bool | None
+    canonical_unchanged: bool | None
+    robots_unchanged: bool | None
+    duplicate_or_conflicting: bool
+    passed: bool
+    issues: list[str]
+    error: str | None
+
+
+class PublishRequest(BaseModel):
+    recommendation_id: str
+
+
+class PublishResultOut(BaseModel):
+    metadata_version: MetadataVersionOut
+    manifest_version: int
+    policy_allowed: bool
+    policy_reasons: list[str]
+
+
+class RollbackRequest(BaseModel):
+    page_id: str
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class BulkRollbackRequest(BaseModel):
+    page_ids: list[str] = Field(min_length=1, max_length=500)
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class EmergencyFreezeRequest(BaseModel):
+    enabled: bool
+
+
+class ConnectorManifestOut(BaseModel):
+    """The exact, minimal contract served to the connector — never the usual
+    envelope, since the SDK verifies this payload byte-for-byte against the
+    signature and must not have to guess which wrapper fields are real."""
+
+    payload: dict[str, Any]
+    signature: str
+
+
+class ConnectorHeartbeatRequest(BaseModel):
+    applied_manifest_version: int | None = None
+    sdk_version: str | None = Field(default=None, max_length=40)
+
+
+class ConnectorAckRequest(BaseModel):
+    version_number: int
+    applied: bool
+    detail: dict[str, Any] | None = None

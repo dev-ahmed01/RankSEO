@@ -802,3 +802,103 @@ export interface MetadataScoringSettings {
   documentation: string;
   notes: string[];
 }
+
+// ===========================================================================
+// Batch 2 — Phase 5: embedded website optimisation connector
+// ===========================================================================
+export type PublishingPolicyMode = "monitor_only" | "approval_required" | "policy_based_automation";
+
+export interface ConnectorInstallation {
+  id: string;
+  site_id: string;
+  framework: string;
+  status: string;
+  publishing_enabled: boolean;
+  signing_public_key: string;
+  current_manifest_version: number;
+  last_heartbeat_at: string | null;
+  last_sync_at: string | null;
+  emergency_freeze: boolean;
+  created_at: string;
+}
+
+export interface ConnectorCredential {
+  id: string;
+  label: string;
+  scopes: string[];
+  token_prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  expires_at: string | null;
+}
+
+export interface ConnectorCredentialCreated {
+  credential: ConnectorCredential;
+  token: string;
+}
+
+export interface PublishingPolicy {
+  mode: PublishingPolicyMode;
+  min_quality_score: number;
+  min_evidence_confidence: "low" | "medium" | "high";
+  approved_url_patterns: string[];
+  excluded_url_patterns: string[];
+  protected_path_patterns: string[];
+  max_changes_per_period: number;
+  period_days: number;
+  min_interval_days_between_changes: number;
+  experiment_eligible_only: boolean;
+  emergency_freeze: boolean;
+}
+
+export interface MetadataVersion {
+  id: string;
+  page_id: string;
+  page_url: string;
+  recommendation_id: string | null;
+  version_number: number;
+  previous_title: string | null;
+  previous_description: string | null;
+  published_title: string;
+  published_description: string;
+  approved_at: string | null;
+  deployed_at: string | null;
+  acknowledged_at: string | null;
+  verified_at: string | null;
+  state: string;
+  is_rollback: boolean;
+  google_index_status: string;
+  verification_result: Record<string, unknown>;
+}
+
+export interface DeploymentEvent {
+  id: string;
+  event_type: string;
+  version_number: number | null;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface DeploymentVerificationResult {
+  id: string;
+  checked_at: string;
+  http_status: number | null;
+  observed_title: string | null;
+  observed_description: string | null;
+  title_matches: boolean | null;
+  description_matches: boolean | null;
+  canonical_unchanged: boolean | null;
+  robots_unchanged: boolean | null;
+  duplicate_or_conflicting: boolean;
+  passed: boolean;
+  issues: string[];
+  error: string | null;
+}
+
+export interface PublishResult {
+  metadata_version: MetadataVersion;
+  manifest_version: number;
+  policy_allowed: boolean;
+  policy_reasons: string[];
+}

@@ -19,10 +19,77 @@ observed in this session.
 | 1 | Phase 2 — Crawling & search data | **Done** (backend + UI), live OAuth untested |
 | 1 | Phase 3 — Keyword & opportunity intelligence | **Done** (backend + UI) |
 | 2 | Phase 4 — Adaptive metadata engine | **Done** (backend + UI), see below |
-| 2 | Phase 5 — Publishing connector | In progress this session |
+| 2 | Phase 5 — Publishing connector | **Done** (backend + SDK + UI), see below |
 | 2 | Phase 6 — Experimentation & learning | Not yet started this session |
 
-## Batch 2 — Phase 4 (this session)
+## Batch 2 — Phase 5 (this session)
+
+**What was built**: `rankseo/publish/` (Ed25519 `signing.py` reusing the
+existing `cryptography` dependency — no new package; `manifests.py`
+building a full-state-snapshot manifest per site; `policy.py`, the three
+deployment modes with Monitor Only as the hard, unconditional default for
+every new site; `deployment.py` orchestrating publish/rollback/disable, all
+through `evaluate_policy`; `verification.py` reusing the crawler's
+SSRF-hardened `safe_fetch`/`extract_page` directly). 7 new tables + 1 clean
+migration (`fb462114b224`, verified zero-drift). 20 new API routes split
+across an admin surface (owner/editor-gated, same tenancy pattern as every
+other router) and a connector-facing surface that takes **no `site_id`
+parameter at all** — the site is resolved exclusively from which scoped
+bearer credential authenticated the request, which is what makes
+cross-tenant manifest access structurally impossible rather than merely
+checked. A real, independently-tested TypeScript SDK
+(`packages/connector-sdk`, `@rankseo/connector-sdk`) with its own Ed25519
+verification (Node's built-in `crypto`, zero third-party crypto
+dependency), replay protection, and an offline-first local cache, plus an
+example Next.js `generateMetadata` integration showing a genuine
+server-side override (not client-side `document.title` rewriting, which
+would be indistinguishable from cloaking). A `/publishing` dashboard
+(connector status, signing key + rotation, scoped credentials shown once,
+policy editor, version history with per-row rollback/verify, connector
+activity log).
+
+One real state-machine bug found and fixed while writing the Phase 5
+tests: the Phase 4 lifecycle only allowed the `rollback` transition from
+`measuring` (an experiment-observation state Phase 6 hasn't built yet), so
+a same-session "publish then immediately roll back" was impossible. Added
+`published -> rollback` as a second, independent path, documented in
+`rankseo/optimisation/recommendations.py`.
+
+**Tests**: 33 new backend tests (`test_publishing_connector.py`) covering
+signing/manifest round-trips with tamper detection, every policy rule
+(monitor-only default, protected paths, quality floor, emergency freeze,
+rate limits, minimum interval), publish/rollback including "restore the
+previous version" vs. "remove the override and fall back to native
+metadata", deployment verification against a mocked-but-real HTTP fetch
+(including a simulated site-offline case that must not crash), and the
+full connector-facing HTTP contract: missing/wrong-scope/revoked/expired
+credentials, **the cross-tenant isolation test**
+(`test_cross_tenant_credential_can_only_ever_see_its_own_site` — two
+sites' credentials, confirmed each can only ever fetch its own manifest),
+and a full API-level approve-to-publish-to-SDK-fetch-to-rollback journey.
+16 new SDK tests (`packages/connector-sdk`, vitest) including **two
+cross-language fixtures**: a payload canonicalised and a manifest signed
+by the real Python backend, verified byte-for-byte and signature-valid by
+the independent TypeScript implementation — this is a genuine interop
+check, not a self-consistency one.
+
+**Totals after Phase 5**: 577 backend tests pass (544 + 33), ruff clean, 0
+migration drift, `npx tsc --noEmit` clean (web + SDK), `npx vitest run`
+22/22 (web) + 16/16 (SDK), 0 npm audit vulnerabilities (SDK), `next build`
+succeeds for all 13 routes including the new `/publishing` page.
+
+**Known limitation** (documented in `docs/PUBLISHING_SECURITY.md`): the
+rate-limit/interval checks run inside the request's own DB transaction, not
+behind a row-level lock; a true sub-second concurrent-publish race on the
+same page is not formally excluded in this batch. Recorded for Batch 3, not
+silently assumed away.
+
+**Not built in this batch, by design**: WordPress/Shopify connector
+adapters (the manifest contract itself is adapter-agnostic HTTP + Ed25519,
+but only the Next.js/Node SSR example is wired up); a distributed rate
+limiter (consistent with the no-Redis/no-microservice-sprawl constraint).
+
+## Batch 2 — Phase 4 (previous session)
 
 **Branch**: `feat/batch-2-phases-4-6`, created from `feat/batch-1-phases-1-3`
 (not from `main`, which is still just the original `CLAUDE.md`).
