@@ -7,10 +7,16 @@ why each optimisation opportunity exists. It prioritises commercial relevance
 over raw search demand, and it never claims an opportunity exists for a
 market or service the business has explicitly excluded.
 
-This is **Batch 1**: Phase 1 (platform foundation), Phase 2 (crawling and
-search data) and Phase 3 (keyword and opportunity intelligence). No customer
-website is ever modified by this batch — see
-[Product constraints](#product-constraints) below.
+**Batch 1** (Phases 1-3: platform foundation, crawling/search data, keyword
+and opportunity intelligence) and **Batch 2** (Phases 4-6: adaptive
+metadata generation, an embedded publishing connector, and experimentation
+with continuous learning) are both implemented, on branch
+`feat/batch-2-phases-4-6`. Batch 1 never writes to a customer website at
+all; Batch 2's Phase 5 connector is the one place a change ever reaches a
+real site, and it only ever does so as a signed manifest the customer's
+own connector pulls and verifies — see
+[Product constraints](#product-constraints) and
+[`docs/PUBLISHING_SECURITY.md`](docs/PUBLISHING_SECURITY.md).
 
 ## Contents
 
@@ -99,13 +105,18 @@ it reports every problem at once, not just the first.
 
 ```bash
 cd apps/api
-python -m pytest -q          # 491 tests
-python -m ruff check rankseo tests
+python -m pytest -q          # 619 tests
+python -m ruff check rankseo tests scripts
 
 cd apps/web
 npx tsc --noEmit
-npx vitest run
+npx vitest run               # 22 tests
 npx next build
+
+cd ../../packages/connector-sdk
+npm test                     # 16 tests, including cross-language signature fixtures
+npm run typecheck
+npm run build
 ```
 
 ## Seeding demo data
@@ -123,7 +134,9 @@ python -m rankseo.cli seed-scale --business accommodation --pages 1000 --queries
 
 See `apps/api/scripts/benchmark.py` and `docs/PERFORMANCE_BENCHMARKS.md` for a
 scripted version of the latter that also measures timing, SQL statement
-counts and peak memory.
+counts and peak memory. `apps/api/scripts/benchmark_batch2.py` runs the
+equivalent Phase 4-6 scale test (thousands of metadata candidates, hundreds
+of published versions and experiments).
 
 ## Verifying a real website
 
@@ -203,12 +216,20 @@ transport (32 tests in `apps/api/tests/test_google_contract.py`). See
 - [`docs/security.md`](docs/security.md) — auth, CSRF, tenancy isolation,
   SSRF protection, OAuth, what's tested where.
 - [`docs/PERFORMANCE_BENCHMARKS.md`](docs/PERFORMANCE_BENCHMARKS.md) — the
-  1,000-page / 50,000+-row scalability run, with timings and SQL statement
-  counts.
+  1,000-page / 50,000+-row (Batch 1) and 5,000-candidate /
+  1,000-version / 100-experiment (Batch 2) scalability runs, with timings
+  and SQL statement counts.
 - [`docs/BUILD_STATUS.md`](docs/BUILD_STATUS.md) — phase-by-phase status,
   known gaps, what a resuming agent should do next.
-- [`docs/HANDOFF.md`](docs/HANDOFF.md) — Codex/agent handoff: how the pieces
-  fit together, where Batch 2 plugs in.
+- [`docs/HANDOFF.md`](docs/HANDOFF.md) — agent handoff: how the pieces fit
+  together, where Batch 3 plugs in.
+- [`docs/BATCH_2_IMPLEMENTATION.md`](docs/BATCH_2_IMPLEMENTATION.md) —
+  Batch 2 overview; [`docs/METADATA_ENGINE.md`](docs/METADATA_ENGINE.md),
+  [`docs/CONNECTOR_SDK.md`](docs/CONNECTOR_SDK.md),
+  [`docs/PUBLISHING_SECURITY.md`](docs/PUBLISHING_SECURITY.md),
+  [`docs/EXPERIMENTATION_ENGINE.md`](docs/EXPERIMENTATION_ENGINE.md) and
+  [`docs/LEARNING_ENGINE.md`](docs/LEARNING_ENGINE.md) for each phase's
+  own detailed design doc.
 
 ## Product constraints (from the build contract)
 

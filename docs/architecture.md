@@ -41,16 +41,21 @@ apps/
       crawl/           URL handling, SSRF-safe fetch, robots, sitemap, extraction
       gsc/             Google OAuth, Search Analytics client, ingestion, CSV import
       intelligence/    Normalisation, clustering, intent, relevance, scoring
+      optimisation/    Phase 4: page profile, candidate generation, validation, scoring, approval lifecycle
+      publish/         Phase 5: Ed25519 signing, manifests, deployment policy, publish/rollback, verification
+      experiments/     Phase 6: metrics, statistics, contamination, evaluation engine, actions, learning
       services/        Verification, analytics aggregation
       fixtures/        The two labelled demo businesses
       config.py, db.py, models.py, security.py, deps.py, jobs.py, tasks.py
     alembic/           One linear migration history
-    tests/             13 modules, 491 tests
-    scripts/           benchmark.py (scalability smoke test)
+    tests/             17 modules, 619 tests
+    scripts/           benchmark.py, benchmark_batch2.py (scalability smoke tests)
   web/                 Next.js 16 / React 19 / Tailwind 4
     src/app/           One route per screen
     src/components/    Shell, charts, provenance banner, shared UI primitives
     src/lib/           Typed API client, shared types, formatting helpers
+packages/
+  connector-sdk/       @rankseo/connector-sdk: the Phase 5 TypeScript connector SDK, its own test suite, and an example Next.js integration
 docs/                  This file and its siblings
 ```
 
@@ -166,11 +171,18 @@ foreign key `(site_id, workspace_id) → sites(id, workspace_id)`, which makes
 cross-tenant re-parenting a constraint violation, not just an application bug
 waiting to happen.
 
-## What is explicitly out of scope for this batch
+## What was explicitly out of scope for Batch 1, and how Batch 2 picked it up
 
-Per the build contract: no customer website changes, no publishing, no
-experimentation. The `opportunities.status = "accepted"` state exists and is
-reachable through the review UI, but accepting an opportunity only records
-intent for a later batch — nothing is deployed anywhere. This is the
-integration point Batch 2 (Phases 4-6) will build on top of; see
-`docs/HANDOFF.md`.
+Batch 1 made no customer website changes, no publishing, and ran no
+experiments; `opportunities.status = "accepted"` only recorded intent.
+Batch 2 (Phases 4-6) built directly on that: an accepted opportunity now
+flows into Phase 4's candidate generation, an approved Phase 4
+recommendation flows into Phase 5's signed-manifest publishing, and a
+published Phase 5 change flows into Phase 6's experiment measurement and
+learning. The pull-model, no-direct-write boundary Batch 1 established
+(`crawl/` and `gsc/` only ever read) is preserved: Phase 5's `publish/`
+package is the one place a decision with real-world effect gets made, and
+it still never sends a request that writes to a customer's server — the
+customer's own connector pulls a signed manifest instead. See
+`docs/BATCH_2_IMPLEMENTATION.md` for the full picture and `docs/HANDOFF.md`
+for what Batch 3 (Phases 7-9) should build on top of this.

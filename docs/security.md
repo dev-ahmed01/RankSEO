@@ -189,7 +189,24 @@ and — in production — `Strict-Transport-Security`. CORS is restricted to the
 configured origin list; the API docs UI (`/api/docs`) is disabled entirely in
 production.
 
-## 9. Known limitations (honest gaps)
+## 10. Batch 2 (Phases 4-6)
+
+Everything above (tenancy, RBAC, CSRF, session handling, HTTP hardening)
+applies unchanged to every Phase 4-6 route — they resolve tenancy through
+the identical `SiteDep`/`SiteEditorDep`/`SiteOwnerDep` pattern. Batch 2's
+one genuinely new asset class is Phase 5's connector: a scoped bearer
+credential and an Ed25519 signing key that, if compromised, could affect
+what a real customer's visitors and Google see. That threat model — manifest
+tampering, replay, cross-tenant credential access, signing-key compromise,
+rate limiting, rollback integrity, and the publish-time concurrency
+limitation that is **not** fully closed in this batch — is documented in
+full in `docs/PUBLISHING_SECURITY.md`, with each control's covering test
+named explicitly. Nothing in Phases 4 or 6 introduces a new write path to
+anything external; Phase 4 only ever stores proposed text, and Phase 6 only
+ever reads Search Console data and proposes (or, if explicitly authorised,
+applies) a Phase 4/5 action.
+
+## 11. Known limitations (honest gaps)
 
 - **DNS TXT verification** requires the optional `dnspython` package, which is
   not installed by default; without it the API returns a clear
