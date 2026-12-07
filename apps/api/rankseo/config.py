@@ -104,6 +104,11 @@ class Settings(BaseSettings):
     ga4_admin_api_base: str = "https://analyticsadmin.googleapis.com/v1beta"
     ga4_backfill_days: int = 90
 
+    # --- shopify (Phase 11.5) ---
+    shopify_client_id: str = ""
+    shopify_client_secret: str = ""
+    shopify_redirect_uri: str = "http://localhost:8000/api/v1/integrations/shopify/callback"
+
     # --- imports ---
     import_max_bytes: int = 25_000_000
     import_max_rows: int = 500_000

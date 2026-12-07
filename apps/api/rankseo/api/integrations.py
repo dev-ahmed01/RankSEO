@@ -32,6 +32,7 @@ from ..models import (
 from ..schemas import (
     GoogleAuthorizeOut,
     IntegrationStatusOut,
+    MarketplaceEntryOut,
     SelectPropertyRequest,
     SyncRequest,
 )
@@ -332,3 +333,67 @@ def start_sync(payload: SyncRequest, context: SiteEditorDep, db: SessionDep) -> 
     )
     db.commit()
     return {"job_id": job.id, "status": job.status, "queued_at": job.queued_at.isoformat()}
+
+
+# --------------------------------------------------------------- Phase 11.7
+@router.get("/workspaces/{workspace_id}/integrations/marketplace", response_model=list[MarketplaceEntryOut])
+def integrations_marketplace(context: WorkspaceDep, db: SessionDep) -> list[MarketplaceEntryOut]:
+    """A real status catalog, never a decorative one - every status
+    value reflects an actual connection row or an explicit, honest
+    'contract_tested'/'planned' label. CLAUDE.md: never display an
+    unsupported integration as operational."""
+    from ..ga4 import oauth as ga4_oauth
+
+    google_connection = _connection(db, context.id)
+    ga4_connection = db.execute(
+        select(IntegrationConnection).where(IntegrationConnection.workspace_id == context.id, IntegrationConnection.provider == ga4_oauth.PROVIDER_GA4)
+    ).scalar_one_or_none()
+    shopify_connection = db.execute(
+        select(IntegrationConnection).where(IntegrationConnection.workspace_id == context.id, IntegrationConnection.provider == "shopify")
+    ).scalar_one_or_none()
+
+    def _status(connection, configured: bool) -> str:
+        if connection and connection.status == "connected":
+            return "connected"
+        if not configured:
+            return "configuration_required"
+        return "available"
+
+    return [
+        MarketplaceEntryOut(
+            provider="google_search_console", display_name="Google Search Console", category="search_data",
+            status=_status(google_connection, oauth_module.google_configured()),
+            description="Live organic search performance sync (OAuth contract-tested; live account validation pending - see docs/GOOGLE_OAUTH_SETUP.md).",
+            docs_url="docs/GOOGLE_OAUTH_SETUP.md",
+        ),
+        MarketplaceEntryOut(
+            provider="google_analytics", display_name="Google Analytics 4", category="revenue",
+            status=_status(ga4_connection, bool(get_settings().google_client_id)),
+            description="Organic conversion/revenue sync (OAuth contract-tested; live account validation pending - see docs/REVENUE_INTELLIGENCE.md).",
+            docs_url="docs/REVENUE_INTELLIGENCE.md",
+        ),
+        MarketplaceEntryOut(
+            provider="connector_nextjs", display_name="Next.js / Node connector", category="publishing",
+            status="live_tested",
+            description="The reference server-side connector - signed manifest, Ed25519 verification, replay protection. Fully tested, including a real O(1) lookup performance fix.",
+            docs_url="docs/CONNECTOR_SDK.md",
+        ),
+        MarketplaceEntryOut(
+            provider="wordpress", display_name="WordPress", category="publishing",
+            status="contract_tested",
+            description="A real WordPress plugin exists (packages/wordpress-connector) implementing the same manifest protocol - not yet tested against a live WordPress installation.",
+            docs_url="docs/WORDPRESS_CONNECTOR.md",
+        ),
+        MarketplaceEntryOut(
+            provider="shopify", display_name="Shopify", category="publishing",
+            status=_status(shopify_connection, bool(get_settings().shopify_client_id)),
+            description="Approved product/page SEO metadata push via Shopify's Admin API, with rollback. Contract-tested against a mocked transport - not yet tested against a live store.",
+            docs_url="docs/SHOPIFY_INTEGRATION.md",
+        ),
+        MarketplaceEntryOut(
+            provider="generic_cms", display_name="Generic CMS (custom)", category="publishing",
+            status="planned",
+            description="Any CMS can integrate using the documented, framework-agnostic manifest protocol (plain HTTP + Ed25519) - build a new adapter following packages/connector-sdk's pattern. No reference implementation beyond Next.js/WordPress exists yet.",
+            docs_url="docs/CONNECTOR_SDK.md",
+        ),
+    ]

@@ -1446,3 +1446,39 @@ class RevenueForecastOut(ApiModel):
     assumptions: dict[str, Any]
     rule_version: str
     created_at: datetime
+
+
+# -------------------------------------------------------------- Phase 11: agency
+class LinkClientRequest(BaseModel):
+    client_workspace_id: str
+
+
+class AgencyClientOut(BaseModel):
+    id: str
+    client_workspace_id: str
+    client_workspace_name: str
+    status: str
+
+
+class AgencyClientSummaryOut(BaseModel):
+    workspace_id: str
+    workspace_name: str
+    site_count: int
+    pending_opportunities: int
+    active_experiments: int
+    avg_technical_health: float | None
+    connectors_connected: int
+    last_activity_at: datetime | None
+
+
+class AgencyDashboardOut(BaseModel):
+    clients: list[AgencyClientSummaryOut]
+
+
+class MarketplaceEntryOut(BaseModel):
+    provider: str
+    display_name: str
+    category: str
+    status: Literal["available", "connected", "configuration_required", "contract_tested", "live_tested", "planned"]
+    description: str
+    docs_url: str | None = None

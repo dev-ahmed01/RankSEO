@@ -37,6 +37,7 @@ ROLE_RANK = {ROLE_VIEWER: 1, ROLE_EDITOR: 2, ROLE_OWNER: 3}
 
 WORKSPACE_KIND_LIVE = "live"
 WORKSPACE_KIND_DEMO = "demo"
+WORKSPACE_KIND_AGENCY = "agency"
 
 DATA_SOURCE_GSC_API = "gsc_api"
 DATA_SOURCE_GSC_CSV = "gsc_csv"
@@ -114,7 +115,7 @@ class LoginAttempt(Base):
 # ------------------------------------------------------------------- tenancy
 class Workspace(Base, TimestampMixin):
     __tablename__ = "workspaces"
-    __table_args__ = (CheckConstraint("kind in ('live','demo')", name="kind_valid"),)
+    __table_args__ = (CheckConstraint("kind in ('live','demo','agency')", name="kind_valid"),)
 
     id: Mapped[str] = pk_column()
     name: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -2254,3 +2255,82 @@ class ConversionWebhookSecret(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+# ------------------------------------------------------ Phase 11: agency platform
+# Deliberately NOT a new tenancy model. A user already belongs to multiple
+# workspaces via ordinary Membership rows (one per workspace, Phase 1) -
+# that is what actually grants or withholds data access, and it is
+# unchanged by any of this. AgencyClientLink is bookkeeping only: which
+# client workspaces does this agency workspace track for its consolidated
+# dashboard. It is never consulted for an access-control decision by
+# itself - every read still goes through the exact same
+# resolve_workspace() membership check every other route uses, per
+# client workspace. An agency employee with a link-visible client but no
+# personal Membership row in that client's workspace sees nothing for it.
+class AgencyClientLink(Base, TimestampMixin):
+    __tablename__ = "agency_client_links"
+    __table_args__ = (
+        UniqueConstraint("agency_workspace_id", "client_workspace_id", name="uq_agency_client_links_agency_client"),
+    )
+
+    id: Mapped[str] = pk_column()
+    agency_workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    client_workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    added_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class ClientReportConfig(Base, TimestampMixin):
+    """Per-client report branding/schedule, owned by the agency workspace
+    managing that client - not the client workspace itself (a client
+    does not configure how their own agency brands a report to them)."""
+
+    __tablename__ = "client_report_configs"
+    __table_args__ = (
+        UniqueConstraint("agency_workspace_id", "client_workspace_id", name="uq_client_report_configs_agency_client"),
+    )
+
+    id: Mapped[str] = pk_column()
+    agency_workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    client_workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    brand_name: Mapped[str | None] = mapped_column(String(200))
+    brand_logo_url: Mapped[str | None] = mapped_column(String(2048))
+    sections: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    schedule_frequency: Mapped[str] = mapped_column(String(20), default="manual", nullable=False)
+    last_generated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+# ------------------------------------------------------- Phase 11.5: Shopify
+SHOPIFY_RESOURCE_TYPES = ("product", "page", "collection")
+
+
+class ShopifyResourceVersion(Base):
+    """Shopify has no built-in version history for these fields, so
+    RankSEO keeps its own before/after record per change - the mechanism
+    'rollback' actually means here: write the stored previous value back
+    through the same update_* call that applied the change."""
+
+    __tablename__ = "shopify_resource_versions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_shopify_resource_versions_site_id_workspace_id",
+        ),
+        Index("ix_shopify_resource_versions_site_id_resource", "site_id", "resource_type", "resource_id"),
+        CheckConstraint(f"resource_type in {SHOPIFY_RESOURCE_TYPES!r}", name="shopify_resource_type_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(60), nullable=False)
+    previous_title_tag: Mapped[str | None] = mapped_column(String(300))
+    previous_description_tag: Mapped[str | None] = mapped_column(Text)
+    new_title_tag: Mapped[str | None] = mapped_column(String(300))
+    new_description_tag: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="applied", nullable=False)
+    applied_by_id: Mapped[str | None] = mapped_column(String(32))
+    applied_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    rolled_back_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
