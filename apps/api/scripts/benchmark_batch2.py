@@ -111,16 +111,17 @@ def phase(name: str, counter: StatementCounter):
         yield detail
     elapsed = time.perf_counter() - started
     PHASES.append(Phase(name, elapsed, counter.count, _rss_mb(), detail))
-    print(f"  {name:<52} {elapsed:7.2f}s  {counter.count:6d} stmts  {_rss_mb():7.1f} MB peak")
+    print(f"  {name:<52} {elapsed:7.2f}s  {counter.count:6d} stmts  {_rss_mb():7.1f} MB peak", flush=True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="RankSEO Batch 2 scalability smoke test")
-    parser.add_argument("--pages", type=int, default=1300)
-    parser.add_argument("--queries", type=int, default=900)
+    parser.add_argument("--pages", type=int, default=1850)
+    parser.add_argument("--queries", type=int, default=1300)
     parser.add_argument("--days", type=int, default=120)
     parser.add_argument("--target-versions", type=int, default=1000)
     parser.add_argument("--target-experiments", type=int, default=100)
+    parser.add_argument("--generation-pages", type=int, default=1850, help="pages to run direct metadata generation across")
     parser.add_argument("--out", default="docs/benchmark-batch2-results.json")
     args = parser.parse_args()
 
@@ -141,6 +142,7 @@ def main() -> int:
         OptimisationRecommendation,
         Page,
         PublishingPolicy,
+        SearchPageQueryDaily,
         Site,
     )
     from rankseo.optimisation.recommendations import apply_transition, generate_for_page
@@ -160,6 +162,9 @@ def main() -> int:
             session.commit()
             site_id, workspace_id = site.id, site.workspace_id
             detail["pages"] = int(session.execute(select(func.count(Page.id)).where(Page.site_id == site.id)).scalar_one())
+            detail["page_query_rows"] = int(
+                session.execute(select(func.count(SearchPageQueryDaily.id)).where(SearchPageQueryDaily.site_id == site.id)).scalar_one()
+            )
 
     with session_scope() as session:
         site = session.get(Site, site_id)
@@ -185,9 +190,10 @@ def main() -> int:
     # (e.g. the "missing metadata" bulk-generation mode uses it too).
     with session_scope() as session:
         site = session.get(Site, site_id)
-        page_ids = [p for p in session.execute(select(Page.id).where(Page.site_id == site_id).limit(1700)).scalars()]
+        page_ids = [p for p in session.execute(select(Page.id).where(Page.site_id == site_id).limit(args.generation_pages)).scalars()]
         with phase(f"Phase 4: generate metadata directly across {len(page_ids)} pages", counter) as detail:
             created = 0
+            failed = 0
             for index, page_id in enumerate(page_ids):
                 page = session.get(Page, page_id)
                 try:
@@ -196,16 +202,19 @@ def main() -> int:
                         created += 1
                 except Exception:  # noqa: BLE001 - one page's failure must not abort the benchmark
                     session.rollback()
+                    failed += 1
                 if (index + 1) % 200 == 0:
                     session.commit()
             session.commit()
             detail["pages_targeted"] = len(page_ids)
             detail["recommendations_created"] = created
+            detail["failed"] = failed
+            detail["failure_rate"] = round(failed / len(page_ids), 4) if page_ids else 0.0
 
     with session_scope() as session:
         candidate_total = int(session.execute(select(func.count(MetadataCandidate.id)).where(MetadataCandidate.site_id == site_id)).scalar_one())
         recommendation_total = int(session.execute(select(func.count(OptimisationRecommendation.id)).where(OptimisationRecommendation.site_id == site_id)).scalar_one())
-    print(f"  -> {candidate_total} metadata candidates, {recommendation_total} recommendations generated\n")
+    print(f"  -> {candidate_total} metadata candidates, {recommendation_total} recommendations generated\n", flush=True)
 
     # ---------------------------------------------------------- Phase 5 scale
     with session_scope() as session:
@@ -250,6 +259,7 @@ def main() -> int:
             # confidence="insufficient_evidence" — a real, intentional
             # safety behaviour, not a bug — which would otherwise make most
             # of them legitimately fail the quality gate here.
+            publish_failed = 0
             for recommendation in candidates_for_publish:
                 try:
                     apply_transition(session, recommendation, RECOMMENDATION_APPROVED)
@@ -260,14 +270,18 @@ def main() -> int:
                         session.commit()
                 except Exception as exc:  # noqa: BLE001 - one recommendation's failure must not abort the benchmark
                     session.rollback()
+                    publish_failed += 1
                     print(f"    (publish failed for {recommendation.id}: {exc})")
             session.commit()
             detail["published"] = publish_count
+            detail["failed"] = publish_failed
+            denom = publish_count + publish_failed
+            detail["failure_rate"] = round(publish_failed / denom, 4) if denom else 0.0
             detail["policy_bypassed"] = True
 
     with session_scope() as session:
         version_total = int(session.execute(select(func.count(MetadataVersion.id)).where(MetadataVersion.site_id == site_id)).scalar_one())
-    print(f"  -> {version_total} metadata versions published\n")
+    print(f"  -> {version_total} metadata versions published\n", flush=True)
 
     with session_scope() as session:
         with phase("read: publishing version history, paginated (50 rows)", counter) as detail:
@@ -319,12 +333,22 @@ def main() -> int:
                 session.commit()
             detail["decisions"] = decisions
 
+    throughput = {}
+    for p in PHASES:
+        count = (p.detail or {}).get("recommendations_created") or (p.detail or {}).get("published") or (p.detail or {}).get("created")
+        if count and p.seconds > 0:
+            throughput[p.name] = round(count / p.seconds, 2)
+    publish_phase = next((p for p in PHASES if p.name.startswith("Phase 5: approve")), None)
+    publish_latency_ms = round((publish_phase.seconds * 1000 / max(publish_phase.detail.get("published", 1), 1)), 2) if publish_phase else None
+
     report = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "hardware": {"platform": platform.platform(), "processor": platform.processor(), "python": sys.version.split()[0], "cpu_count": os.cpu_count()},
         "database": os.environ.get("RANKSEO_DATABASE_URL", "(default)").split("@")[-1],
         "scale": {"metadata_candidates": candidate_total, "recommendations": recommendation_total, "metadata_versions_published": version_total, "experiments": len(experiments)},
         "peak_rss_mb": round(_rss_mb(), 1),
+        "records_per_second_by_phase": throughput,
+        "avg_publish_latency_ms": publish_latency_ms,
         "phases": [p.as_dict() for p in PHASES],
     }
     print("\nScale achieved:", json.dumps(report["scale"]))

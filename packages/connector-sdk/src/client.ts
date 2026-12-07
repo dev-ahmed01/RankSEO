@@ -47,6 +47,13 @@ export class ConnectorClient {
   private readonly store: ManifestStore;
   private readonly fetchImpl: typeof fetch;
   private cached: AppliedManifest | null = null;
+  // An index built once whenever the cache updates, not on every lookup -
+  // lookup() runs on every single page render, so it must be O(1), not a
+  // linear scan over every entry in the manifest (see
+  // docs/PERFORMANCE_BENCHMARKS.md's connector-rendering-overhead
+  // benchmark, which is exactly what caught this before it shipped as a
+  // per-page-render cost that grows with site size).
+  private cachedIndex: Map<string, ManifestEntry> | null = null;
 
   constructor(options: ConnectorClientOptions) {
     this.apiBaseUrl = options.apiBaseUrl.replace(/\/+$/, "");
@@ -62,6 +69,15 @@ export class ConnectorClient {
    * at startup. */
   async init(): Promise<void> {
     this.cached = await this.store.load();
+    this.rebuildIndex();
+  }
+
+  private rebuildIndex(): void {
+    if (!this.cached) {
+      this.cachedIndex = null;
+      return;
+    }
+    this.cachedIndex = new Map(this.cached.payload.entries.map((entry) => [entry.url, entry]));
   }
 
   /** The verified, cached manifest — never makes a network call. This is
@@ -75,7 +91,7 @@ export class ConnectorClient {
    * `undefined` when there is none — callers must fall back to the page's
    * own native metadata in that case, never to a blank title. */
   lookup(url: string): ManifestEntry | undefined {
-    return this.cached?.payload.entries.find((entry) => entry.url === url);
+    return this.cachedIndex?.get(url);
   }
 
   /**
@@ -115,6 +131,7 @@ export class ConnectorClient {
     const applied: AppliedManifest = { payload: body.payload, signature: body.signature, appliedAt: new Date().toISOString() };
     await this.store.save(applied);
     this.cached = applied;
+    this.rebuildIndex();
     return applied.payload;
   }
 
