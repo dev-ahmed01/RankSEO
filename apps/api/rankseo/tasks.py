@@ -788,6 +788,51 @@ def geo_aeo_sync(context: JobContext) -> dict[str, Any]:
     }
 
 
+JOB_GA4_SYNC = "ga4_sync"
+
+
+@register(JOB_GA4_SYNC)
+def ga4_sync(context: JobContext) -> dict[str, Any]:
+    """Phase 10.1: pulls organic-only site-daily and landing-page-daily
+    GA4 data for a backfill window, idempotent per date (upsert, same
+    pattern as Phase 2's GSC sync)."""
+    from .ga4 import oauth as ga4_oauth
+    from .ga4.client import Ga4Client
+    from .ga4.ingest import ingest_page_daily, ingest_site_daily
+    from .models import IntegrationConnection
+
+    site = _require_site(context)
+    session = context.session
+    connection = session.execute(
+        select(IntegrationConnection).where(IntegrationConnection.workspace_id == site.workspace_id, IntegrationConnection.provider == ga4_oauth.PROVIDER_GA4)
+    ).scalar_one_or_none()
+    if connection is None or connection.status != "connected" or not connection.available_properties:
+        raise ValueError(f"GA4 is not connected for workspace {site.workspace_id}")
+    property_id = connection.available_properties[0]
+
+    settings_days = int(context.payload.get("days") or 90)
+    end = date.today()
+    start = end - timedelta(days=settings_days)
+    access_token = ga4_oauth.current_access_token(session, connection)
+    with Ga4Client(access_token) as client:
+        site_page = client.site_daily(property_id, start_date=start, end_date=end)
+        page_page = client.landing_page_daily(property_id, start_date=start, end_date=end)
+
+    site_report = ingest_site_daily(session, site=site, page=site_page, source="ga4_api", import_id=None)
+    page_report = ingest_page_daily(session, site=site, page=page_page, source="ga4_api", import_id=None)
+    connection.last_sync_at = utcnow()
+    record_audit(
+        session, workspace_id=site.workspace_id, **_job_actor(context), action="ga4.synced",
+        target_type="site", target_id=site.id,
+        summary=f"GA4 sync: {site_report.rows_accepted} site-day rows, {page_report.rows_accepted} page-day rows",
+    )
+    session.commit()
+    return {
+        "site_rows_accepted": site_report.rows_accepted, "page_rows_accepted": page_report.rows_accepted,
+        "property_id": property_id,
+    }
+
+
 JOB_EXPERIMENT_SWEEP = "experiment_sweep"
 JOB_TECHNICAL_AUDIT = "technical_audit"
 
@@ -922,6 +967,7 @@ ALL_JOB_KINDS = (
     JOB_CONTENT_INTELLIGENCE,
     JOB_COMPETITOR_MONITOR,
     JOB_GEO_AEO_SYNC,
+    JOB_GA4_SYNC,
 )
 
 __all__ = [
@@ -930,6 +976,7 @@ __all__ = [
     "JOB_CONTENT_INTELLIGENCE",
     "JOB_CSV_IMPORT",
     "JOB_EXPERIMENT_SWEEP",
+    "JOB_GA4_SYNC",
     "JOB_GEO_AEO_SYNC",
     "JOB_GSC_SYNC",
     "JOB_METADATA_GENERATION",
@@ -941,6 +988,7 @@ __all__ = [
     "content_intelligence",
     "csv_import",
     "experiment_sweep",
+    "ga4_sync",
     "geo_aeo_sync",
     "gsc_sync",
     "ingest_module",

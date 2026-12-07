@@ -26,6 +26,7 @@ from .api import (
     intelligence,
     optimisation,
     publishing,
+    revenue,
     search,
     sites,
     system,
@@ -157,6 +158,7 @@ def create_app() -> FastAPI:
     app.include_router(competitive.router, prefix=prefix)
     app.include_router(geographic.router, prefix=prefix)
     app.include_router(aeo.router, prefix=prefix)
+    app.include_router(revenue.router, prefix=prefix)
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:

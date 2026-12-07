@@ -92,6 +92,18 @@ class Settings(BaseSettings):
     gsc_final_data_lag_days: int = 3
     gsc_reconcile_days: int = 7
 
+    # --- google analytics 4 (Phase 10) ---
+    # Reuses the same Google Cloud OAuth client as Search Console
+    # (google_client_id/secret above) - GA4 is a separate, additional
+    # scope grant with its own callback path and its own
+    # IntegrationConnection row (provider="google_analytics"), not a
+    # second Google Cloud project.
+    ga4_redirect_uri: str = "http://localhost:8000/api/v1/integrations/ga4/callback"
+    ga4_scope: str = "https://www.googleapis.com/auth/analytics.readonly"
+    ga4_api_base: str = "https://analyticsdata.googleapis.com/v1beta"
+    ga4_admin_api_base: str = "https://analyticsadmin.googleapis.com/v1beta"
+    ga4_backfill_days: int = 90
+
     # --- imports ---
     import_max_bytes: int = 25_000_000
     import_max_rows: int = 500_000

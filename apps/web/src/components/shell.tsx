@@ -45,6 +45,7 @@ const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
       { href: "/publishing", label: "Publishing" },
       { href: "/experiments", label: "Experiments" },
       { href: "/learning", label: "Learning Intelligence" },
+      { href: "/revenue", label: "Revenue Intelligence" },
     ],
   },
   {

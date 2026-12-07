@@ -2044,3 +2044,213 @@ class AiVisibilityObservation(Base, TimestampMixin):
     evidence: Mapped[str | None] = mapped_column(Text)
     limitations: Mapped[str | None] = mapped_column(Text)
     recorded_by_user_id: Mapped[str | None] = mapped_column(String(32))
+
+
+# ========================================================================
+# Batch 4 (Phases 10-12): revenue intelligence, agency platform, billing.
+# See docs/BATCH_4_IMPLEMENTATION.md.
+# ========================================================================
+
+# ------------------------------------------------- Phase 10: GA4 analytics
+# The connection itself reuses IntegrationConnection (provider=
+# "google_analytics", Phase 2's existing generic table) - no new table
+# needed for OAuth state. These are the new data grains GA4 actually adds.
+class Ga4SiteDaily(Base):
+    __tablename__ = "ga4_site_daily"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_ga4_site_daily_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "date", "source", name="uq_ga4_site_daily_site_date_source"),
+        Index("ix_ga4_site_daily_site_id_date", "site_id", "date"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    organic_sessions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    organic_engaged_sessions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    key_events: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conversions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    revenue: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(8))
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    import_id: Mapped[str | None] = mapped_column(String(32))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class Ga4PageDaily(Base):
+    """Organic landing-page performance. ``page_path`` (not full URL,
+    matching GA4's own landing-page dimension) is joined to Page via
+    ``page_id`` where resolvable - never assumed, only matched."""
+
+    __tablename__ = "ga4_page_daily"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_ga4_page_daily_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "date", "page_path_hash", "source", name="uq_ga4_page_daily_key"),
+        Index("ix_ga4_page_daily_site_id_date", "site_id", "date"),
+        Index("ix_ga4_page_daily_site_id_page_id", "site_id", "page_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    page_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    page_path_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    page_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    organic_sessions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    organic_engaged_sessions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    key_events: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conversions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    revenue: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(8))
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    import_id: Mapped[str | None] = mapped_column(String(32))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+# ------------------------------------------------ Phase 10: conversion intelligence
+CONVERSION_TYPES = (
+    "enquiry", "contact_form", "whatsapp", "phone", "qualified_lead", "booking", "purchase",
+)
+
+
+class ConversionGoalMapping(Base, TimestampMixin):
+    """Maps a raw source event name (a GA4 event name, or a webhook's own
+    event-type field) to one of CONVERSION_TYPES and whether it counts as
+    a *qualified* conversion - the mechanism that keeps "every WhatsApp
+    button click" from being treated as a qualified enquiry: a business
+    configures that mapping explicitly, it is never assumed."""
+
+    __tablename__ = "conversion_goal_mappings"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_conversion_goal_mappings_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "source_event_name", name="uq_conversion_goal_mappings_site_event"),
+        CheckConstraint(f"conversion_type in {CONVERSION_TYPES!r}", name="conversion_type_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_event_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    conversion_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_qualified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    typical_value: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(8))
+
+
+class ConversionEvent(Base):
+    """One real conversion occurrence. ``external_id`` + the unique
+    constraint below is the dedup/idempotency mechanism - the same GA4
+    event or webhook delivery replayed twice never creates a second row."""
+
+    __tablename__ = "conversion_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_conversion_events_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "source", "external_id", name="uq_conversion_events_site_source_external_id"),
+        Index("ix_conversion_events_site_id_occurred_at", "site_id", "occurred_at"),
+        Index("ix_conversion_events_site_id_page_id", "site_id", "page_id"),
+        CheckConstraint(f"conversion_type in {CONVERSION_TYPES!r}", name="conversion_event_type_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(300), nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    conversion_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_qualified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    page_url: Mapped[str | None] = mapped_column(String(2048))
+    page_id: Mapped[str | None] = mapped_column(String(32))
+    value: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(8))
+    raw_payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class SeoCostEntry(Base, TimestampMixin):
+    __tablename__ = "seo_cost_entries"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_seo_cost_entries_site_id_workspace_id",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+FORECAST_SCENARIOS = ("conservative", "baseline", "optimistic")
+
+
+class RevenueForecastSnapshot(Base):
+    """One scenario-set of transparent, assumption-labelled projections.
+    Never a single point estimate - CLAUDE.md requires conservative/
+    baseline/optimistic scenarios, editable assumptions, and explicit
+    confidence, never a guarantee."""
+
+    __tablename__ = "revenue_forecast_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_revenue_forecast_snapshots_site_id_workspace_id",
+        ),
+        Index("ix_revenue_forecast_snapshots_site_id_created_at", "site_id", "created_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    is_provisional: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    scenarios: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    assumptions: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class ConversionWebhookSecret(Base, TimestampMixin):
+    """One HMAC signing secret per site, for an authenticated CRM/webhook
+    conversion feed. Encrypted at rest (needs to be decryptable to verify
+    an HMAC, unlike a bearer token, which can stay hash-only)."""
+
+    __tablename__ = "conversion_webhook_secrets"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_conversion_webhook_secrets_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", name="uq_conversion_webhook_secrets_site_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))

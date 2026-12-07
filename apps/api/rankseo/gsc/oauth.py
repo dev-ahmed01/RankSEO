@@ -71,7 +71,18 @@ def build_authorize_url(
     session_id: str,
     workspace_id: str,
     redirect_to: str | None = None,
+    provider: str = PROVIDER_GOOGLE,
+    scope: str | None = None,
+    redirect_uri: str | None = None,
 ) -> str:
+    """Builds a Google OAuth authorize URL with PKCE + bound, single-use
+    state. Generalised (``provider``/``scope``/``redirect_uri``
+    parameters, all defaulting to the original Search Console values) so
+    Phase 10's GA4 connection reuses this exact security-critical logic
+    rather than a second, parallel implementation - see
+    ``rankseo/ga4/oauth.py``, which is a thin wrapper around this
+    function and ``exchange_code`` below, not a reimplementation.
+    """
     settings = get_settings()
     if not google_configured():
         raise GoogleNotConfiguredError()
@@ -81,7 +92,7 @@ def build_authorize_url(
         OAuthState(
             state_hash=hash_token(state),
             code_verifier=verifier,
-            provider=PROVIDER_GOOGLE,
+            provider=provider,
             user_id=user.id,
             session_id=session_id,
             workspace_id=workspace_id,
@@ -92,9 +103,9 @@ def build_authorize_url(
     session.flush()
     params = {
         "client_id": settings.google_client_id,
-        "redirect_uri": settings.google_redirect_uri,
+        "redirect_uri": redirect_uri or settings.google_redirect_uri,
         "response_type": "code",
-        "scope": settings.gsc_scope,
+        "scope": scope or settings.gsc_scope,
         "state": state,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
@@ -122,21 +133,25 @@ def consume_state(session: Session, *, state: str, user_id: str, session_id: str
     return record
 
 
-def exchange_code(code: str, code_verifier: str, *, client: httpx.Client | None = None) -> TokenBundle:
+def exchange_code(
+    code: str, code_verifier: str, *, client: httpx.Client | None = None,
+    scope: str | None = None, redirect_uri: str | None = None,
+) -> TokenBundle:
     settings = get_settings()
     if not google_configured():
         raise GoogleNotConfiguredError()
+    required_scope = scope or settings.gsc_scope
     data = {
         "code": code,
         "client_id": settings.google_client_id,
         "client_secret": settings.google_client_secret,
-        "redirect_uri": settings.google_redirect_uri,
+        "redirect_uri": redirect_uri or settings.google_redirect_uri,
         "grant_type": "authorization_code",
         "code_verifier": code_verifier,
     }
     payload = _token_request(settings.google_oauth_token_url, data, client=client)
     granted = payload.get("scope", "")
-    if settings.gsc_scope not in granted.split():
+    if required_scope not in granted.split():
         raise OAuthError(
             f"The required read-only scope was not granted (received: {granted or 'none'})",
             code="scope_not_granted",
