@@ -117,3 +117,105 @@ future batch should extend this code:
   migration drift across three new migrations, ruff/tsc clean, 0 npm audit
   vulnerabilities. See `docs/BUILD_STATUS.md` for the exact command output
   this was verified against.
+
+## Batch 2.1 completion record (engineering hardening and validation)
+
+Added after Batch 2.1 was implemented, as a permanent record alongside
+the briefs above — nothing above this section was changed or removed.
+
+Same branch as Batch 2 (`feat/batch-2-phases-4-6`), additional commits
+on top. Full detail: `docs/CONCURRENCY_HARDENING.md`,
+`docs/JOB_SCHEDULING.md`, `docs/GSC_OAUTH_REVIEW.md`,
+`docs/PERFORMANCE_BENCHMARKS.md`, `docs/BUILD_STATUS.md`.
+
+This batch closed out every open item the Batch 2 record above flagged:
+
+- **The learning engine is now wired into the Phase 4 generator** —
+  `experiments/learning.py::strategy_ranking_adjustment` feeds
+  `optimisation/recommendations.py::rank_candidates_with_learning`, a
+  bounded (±5/100), confidence-gated tie-breaker applied only *after*
+  hard validation has already filtered the candidate pool, so a learned
+  preference can never override a hard business exclusion or a failed
+  factual check — structurally, not just by convention.
+- **Concurrent publishing races are closed** with a real
+  `SELECT ... FOR UPDATE` site-wide lock (PostgreSQL only; SQLite has no
+  equivalent and the dev/test suite runs single-threaded against it),
+  deterministic idempotency keys, and real unique constraints on
+  version allocation — verified against a real `docker compose up -d db`
+  with genuine multi-threaded concurrency tests, not mocks.
+- **CI was actually broken** (never installed `pytest`, so the API job
+  failed in ~19s before a single test ran) and is now fixed on every
+  branch this project has open.
+- **The statistical experimentation engine was audited** by a senior-
+  statistical-engineering pass: pre-treatment balance checking,
+  cluster-robust variance for multi-page control groups (never
+  understating uncertainty from pooling alone), a cap on repeated
+  significance testing, and explicit non-causal/suggestive-not-proof
+  labelling on every result.
+- **648 backend tests pass**, plus 3 real-PostgreSQL concurrency tests,
+  16 SDK tests, 22 web tests. A connector-SDK rendering-overhead
+  benchmark found and fixed a real O(n) lookup bug (~900x: 12.16µs to
+  13.4ns/call).
+- **Live Google OAuth remains explicitly, honestly unverified** — no
+  real Google Cloud credentials exist in this environment. Recorded as
+  an outstanding external dependency, never claimed as tested.
+
+## Batch 3 completion record (Phases 7-9)
+
+Added after Batch 3 was implemented, as a permanent record alongside the
+briefs above — nothing above this section was changed or removed.
+
+Branch `feat/batch-3-phases-7-9` (from `feat/batch-2-phases-4-6`, PR #2,
+unmerged), PR #3. Full detail: `docs/BATCH_3_IMPLEMENTATION.md`
+(overview), `docs/TECHNICAL_SEO_ENGINE.md`, `docs/CONTENT_INTELLIGENCE.md`,
+`docs/INTERNAL_LINKING_ENGINE.md`, `docs/COMPETITOR_INTELLIGENCE.md`,
+`docs/GEOGRAPHIC_INTELLIGENCE.md`, `docs/AI_SEARCH_INTELLIGENCE.md`,
+`docs/PERFORMANCE_BENCHMARKS.md`, `docs/BUILD_STATUS.md`,
+`docs/HANDOFF.md`.
+
+Decisions worth recording here specifically, because they shape how any
+future batch should extend this code:
+
+- **All three phases are genuine, tested vertical slices, not the full
+  hundred-plus-item brief verbatim.** Given the scope CLAUDE.md's Batch 3
+  section describes (realistically weeks of work), every phase was built
+  to cover each required category with real, working, tested code, reuse
+  existing infrastructure aggressively, and document every deliberately
+  deferred sub-item explicitly rather than fake or silently skip it. See
+  each phase doc's own "explicitly deferred" section for the exact list.
+- **Cross-module integration is real, not cosmetic.** Phase 8's content
+  decay classifier reads a Phase 7 `TechnicalIssue` as evidence before
+  classifying a decline's cause; Phase 9's GEO/AEO readiness index
+  reuses Phase 7's health-score category and Phase 8's content-gap
+  coverage directly rather than recomputing new heuristics.
+- **The unified opportunity taxonomy already existed** (`Opportunity`'s
+  free-form `type` field, from Phase 3) — Phase 8's `content_decay` and
+  Phase 9's `competitive_gap` are new values of that field, not a new
+  table. `TechnicalIssue` deliberately did **not** reuse `Opportunity`,
+  because its required 11-state lifecycle is materially richer than
+  `Opportunity`'s status enum.
+- **A real, severe performance defect was found and fixed in this
+  batch, not just measured.** Phase 8's internal-linking recommender
+  took 646.87 seconds at 1,850 pages (an exhaustive all-pairs scan that
+  re-tokenised each page's text on every comparison); fixed with an
+  inverted token index proven lossless for the normal path by a direct
+  brute-force comparison test, confirmed at **9.12 seconds (70.9x)** on
+  a rerun at the identical scale. The fix's own candidate-set-as-a-`set`
+  design introduced a second, independent non-determinism bug (tied
+  scores breaking inconsistently), caught by the same test and fixed
+  with an explicit secondary sort key. See
+  `docs/INTERNAL_LINKING_ENGINE.md`.
+- **Competitor monitoring reuses the crawler's SSRF-protected fetch path
+  exactly** (`safe_fetch`/`fetch_robots`/`extract_page`) — there is no
+  second, separate, potentially-weaker fetch implementation anywhere in
+  `rankseo/competitive/`.
+- **700 backend tests pass**, plus the 3 real-PostgreSQL concurrency
+  tests (unchanged from Batch 2.1, not re-run live this session since no
+  code they cover changed), 16 connector-SDK tests, 22 web tests. Three
+  new migrations, each individually verified zero-drift and reconfirmed
+  as part of a full from-scratch 7-migration chain replay. `ruff check`
+  and `tsc --noEmit` both clean.
+- **Live Google OAuth remains explicitly, honestly unverified** — no
+  real Google Cloud credentials exist in this environment. Recorded as
+  an outstanding external dependency, never claimed as tested. No new
+  external credential dependency was added by this batch.

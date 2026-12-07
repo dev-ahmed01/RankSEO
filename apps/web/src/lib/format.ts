@@ -264,6 +264,36 @@ export function experimentStatusTone(status: string): "neutral" | "accent" | "po
   return EXPERIMENT_STATUS_TONE[status] ?? "neutral";
 }
 
+const TECHNICAL_SEVERITY_TONE: Record<string, "neutral" | "accent" | "positive" | "negative" | "caution"> = {
+  critical: "negative",
+  high: "negative",
+  medium: "caution",
+  low: "neutral",
+  info: "neutral",
+};
+
+export function technicalSeverityTone(severity: string): "neutral" | "accent" | "positive" | "negative" | "caution" {
+  return TECHNICAL_SEVERITY_TONE[severity] ?? "neutral";
+}
+
+const TECHNICAL_ISSUE_STATUS_TONE: Record<string, "neutral" | "accent" | "positive" | "negative" | "caution"> = {
+  detected: "caution",
+  reviewed: "accent",
+  fix_proposed: "accent",
+  approved: "accent",
+  applied: "accent",
+  verified: "accent",
+  resolved: "positive",
+  false_positive: "neutral",
+  accepted_risk: "neutral",
+  deferred: "neutral",
+  failed_remediation: "negative",
+};
+
+export function technicalIssueStatusTone(status: string): "neutral" | "accent" | "positive" | "negative" | "caution" {
+  return TECHNICAL_ISSUE_STATUS_TONE[status] ?? "neutral";
+}
+
 /** Lower average position is better, so a negative delta is an improvement. */
 export function changeTone(
   value: number | null | undefined,

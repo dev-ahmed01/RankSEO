@@ -1,12 +1,86 @@
 # RankSEO — build status
 
-Last updated: 2026-12-07 (fourth session — Batch 2.1 hardening,
-**complete**). Branch: `feat/batch-2-phases-4-6` (branched from
-`feat/batch-1-phases-1-3`, PR #1, which is still open/unmerged; PR #2
-tracks this branch against PR #1). Neither PR has been merged or
-deployed; Batch 3 has not been started.
+Last updated: 2026-12-07 (fifth session — Batch 3, Phases 7-9,
+**complete**). Branch: `feat/batch-3-phases-7-9` (branched from
+`feat/batch-2-phases-4-6`, PR #2, itself unmerged against PR #1,
+`feat/batch-1-phases-1-3`). PR #3 tracks this branch. None of PR #1,
+#2, or #3 has been merged or deployed; Batch 4 has not been started.
 
-## Batch 2.1 hardening (this session) — final status
+## Batch 3 (Phases 7-9) — final status
+
+All three phases implemented as genuine, tested vertical slices
+covering every required category from CLAUDE.md's brief, with every
+deliberately-deferred sub-item documented rather than silently skipped
+or faked. See `docs/BATCH_3_IMPLEMENTATION.md` for the overview and the
+per-phase docs it links for full detail.
+
+| Phase | Status |
+|---|---|
+| 7 — Technical SEO Doctor | **Done, tested.** 21-rule registry across all 6 required categories, its own 11-state issue lifecycle (dedup/auto-resolve/reopen-on-recurrence), reach-weighted explainable health score. 18 tests. |
+| 8 — Content & Internal Linking Intelligence | **Done, tested, performance-hardened.** Content gap detection (lexical containment, reuses Phase 3's text primitives), page-level content decay cause classification (reads a Phase 7 `TechnicalIssue` as cross-module evidence), internal link recommendations (three hard refusals: broken/excluded/already-linked). Cannibalisation reused from Phase 3, not rebuilt. A 1,850-page benchmark run found internal linking took 646.87s (exhaustive all-pairs re-tokenisation); fixed with an inverted token index, confirmed **9.12s on a rerun at the identical scale (71x)** — see "Performance" below. 18 + 3 new performance/correctness tests = 21. |
+| 9 — Competitor/Geographic/AI Search Intelligence | **Done, tested.** Competitor monitoring reuses the crawler's SSRF-protected fetch path exactly; geographic entities are a recomputed view over Phase 3's `QueryCluster.geo_terms`; GEO/AEO readiness reuses Phase 7/8 evidence directly rather than new heuristics; AI visibility observations are user-supplied only, "Not measured" is a real empty state, never a fabricated zero. 16 tests. |
+
+**Test totals (this session, confirmed by a fresh full run)**: **700
+backend tests pass** (`--ignore=tests/test_concurrency_postgres.py`;
+the 3 real-PostgreSQL concurrency tests from Batch 2.1 are unaffected by
+this batch and were not re-run against a live database this session —
+no code they cover changed), including 18 Phase 7 tests, 21 Phase 8
+tests (18 original + 3 in the new `test_linking_performance.py`), 16
+Phase 9 tests, and `test_end_to_end_lifecycle.py` extended with 6 new
+Phase 7-9 steps (test_15-20) on the exact same London-excluding fixture
+— 22 tests in that file total. Connector SDK (16 tests) and web (22
+tests, 6 new pages) both still clean. Three new migrations, each
+individually verified zero-drift and reconfirmed as part of a full
+from-scratch 7-migration chain replay. `ruff check rankseo tests
+scripts` clean.
+
+### Performance: the Phase 8 internal-linking bottleneck, found and fixed this session
+
+`scripts/benchmark_batch3.py` (new this session, reuses Batch 2.1's own
+seeding path so results sit on an equivalent dataset) found a real
+problem on its first run at 1,850 pages / 99,030 search rows:
+`detect_internal_link_opportunities` took **646.87 seconds** because
+`topic_similarity` rebuilt both pages' token sets from raw text on
+*every single comparison* in an exhaustive all-pairs scan.
+
+Fixed with an inverted token index (`content/graph.py::build_token_index`
+/ `TokenIndex`): each page's tokens are computed exactly once, candidate
+retrieval goes through token postings instead of a full scan, and —
+because the similarity formula scores exactly 0.0 whenever two token
+sets share nothing — restricting candidates to pages sharing at least
+one token is **provably lossless**, not approximate, for the normal
+path. `test_linking_performance.py::test_indexed_candidate_retrieval_is_lossless_versus_brute_force`
+proves this directly against a brute-force reference implementation.
+The one approximate step — pruning high-document-frequency tokens when
+a destination's exact candidate set exceeds 300 pages — is measured on
+an adversarial 350-page fixture built specifically to trigger it:
+**precision 1.00, recall 1.00** against the brute-force reference on
+that fixture (see the same test file; the numbers are reported, not
+asserted as a general guarantee — a less favourable fixture could score
+lower, which is exactly why this is documented as measured, not proven).
+
+**Confirmed rerun at the identical 1,850-page scale after the fix**:
+internal linking dropped from 646.87s to **9.12s (70.9x)**, producing
+5,583 internal link recommendations (same order of output, now with a
+deterministic tie-break fix also applied — the original set-based
+candidate iteration could non-deterministically pick between
+exactly-tied candidates, caught by the same lossless-comparison test and
+fixed with a `(-similarity, page_id)` sort key). Technical audit (Phase
+7): 0.31s / 1,863 issues. Content gap detection (Phase 8a): 0.07s.
+Content decay (Phase 8b): 2.07s. Geographic/local-SEO/AEO sync (Phase
+9): 0.48s. Competitive gap detection against 50 seeded snapshots: 0.04s.
+Full results: `docs/benchmark-batch3-results.json`. A second data point
+at 5,000 pages was also run this session — see
+`docs/PERFORMANCE_BENCHMARKS.md`'s Batch 3 section for that result and
+whether 10,000 pages was reached.
+
+**Outstanding, unchanged from Batch 2.1**: live Google OAuth has never
+been exercised against real credentials — explicitly recorded, never
+claimed as tested. See `docs/GSC_OAUTH_REVIEW.md`.
+
+---
+
+## Batch 2.1 hardening (prior session) — final status
 
 This session worked through the Batch 2.1 hardening brief's 8 items.
 All 8 are closed out; this section records exactly what was verified,

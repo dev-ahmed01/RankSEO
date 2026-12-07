@@ -967,3 +967,233 @@ export interface LearningRecord {
   confidence: string;
   updated_at: string;
 }
+
+// ------------------------------------------------------- Phase 7: technical SEO
+export type TechnicalIssueStatus =
+  | "detected" | "reviewed" | "fix_proposed" | "approved" | "applied" | "verified"
+  | "resolved" | "false_positive" | "accepted_risk" | "deferred" | "failed_remediation";
+
+export interface TechnicalIssue {
+  id: string;
+  site_id: string;
+  rule_id: string;
+  rule_version: string;
+  category: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  confidence: string;
+  title: string;
+  page_id: string | null;
+  page_url: string | null;
+  affected_page_ids: string[];
+  affected_page_count: number;
+  evidence: Record<string, unknown>;
+  remediation: string;
+  automation_eligible: boolean;
+  requires_verification: boolean;
+  status: TechnicalIssueStatus;
+  status_note: string | null;
+  assigned_user_id: string | null;
+  first_detected_at: string;
+  last_detected_at: string;
+  resolved_at: string | null;
+  reopen_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TechnicalAuditRun {
+  id: string;
+  site_id: string;
+  status: string;
+  trigger: string;
+  rule_version: string;
+  pages_evaluated: number;
+  issues_detected: number;
+  issues_new: number;
+  issues_reopened: number;
+  issues_auto_resolved: number;
+  coverage: Record<string, unknown>;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface TechnicalHealthCategory {
+  score: number;
+  deduction: number;
+  open_issue_count: number;
+  weight: number;
+}
+
+export interface TechnicalHealth {
+  overall_score: number | null;
+  categories: Record<string, TechnicalHealthCategory>;
+  coverage: Record<string, unknown>;
+  is_provisional: boolean;
+  rule_version: string;
+  history: { created_at: string; overall_score: number | null }[];
+}
+
+// -------------------------------------------------------- Phase 8: content intelligence
+export type ContentGapStatus = "new" | "reviewing" | "drafted" | "dismissed";
+
+export interface ContentGapBrief {
+  id: string;
+  site_id: string;
+  page_id: string;
+  page_url: string;
+  cluster_id: string;
+  cluster_label: string;
+  intent: string;
+  title: string;
+  existing_coverage_summary: string;
+  coverage_score: number;
+  missing_terms: string[];
+  missing_questions: string[];
+  suggested_headings: string[];
+  relevant_business_facts: string[];
+  suggested_internal_link_page_ids: string[];
+  priority: number;
+  confidence: string;
+  evidence: Record<string, unknown>;
+  status: ContentGapStatus;
+  status_note: string | null;
+  rule_version: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type LinkRecommendationStatus = "new" | "reviewing" | "accepted" | "dismissed";
+
+export interface InternalLinkRecommendation {
+  id: string;
+  site_id: string;
+  source_page_id: string;
+  source_page_url: string;
+  destination_page_id: string;
+  destination_page_url: string;
+  suggested_anchor_text: string;
+  reason: string;
+  topic_similarity: number;
+  business_relevance: number;
+  estimated_benefit: number;
+  confidence: string;
+  existing_link_status: string;
+  status: LinkRecommendationStatus;
+  status_note: string | null;
+  rule_version: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LinkGraphStats {
+  page_count: number;
+  orphan_candidates: number;
+  avg_inbound_links: number;
+  max_depth: number;
+}
+
+// --------------------------------------------------------------- Phase 9: competitors
+export interface CompetitorDomain {
+  id: string;
+  site_id: string;
+  name: string;
+  domain: string;
+  geographic_markets: string[];
+  business_category: string | null;
+  relevant_services: string[];
+  monitoring_scope: string[];
+  notes: string | null;
+  monitoring_frequency: "manual" | "daily" | "weekly";
+  is_active: boolean;
+  last_monitored_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CompetitorPageSnapshot {
+  id: string;
+  competitor_id: string;
+  url: string;
+  fetched_at: string;
+  status_code: number | null;
+  title: string | null;
+  meta_description: string | null;
+  word_count: number | null;
+  changed_from_previous: boolean;
+  error: string | null;
+}
+
+// -------------------------------------------------------------- Phase 9: geographic
+export interface BusinessLocation {
+  id: string;
+  site_id: string;
+  name: string;
+  address_line1: string | null;
+  address_line2: string | null;
+  city: string;
+  region: string | null;
+  country: string;
+  postal_code: string | null;
+  phone: string | null;
+  is_physical: boolean;
+  verified: boolean;
+  location_page_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeographicEntity {
+  id: string;
+  site_id: string;
+  name: string;
+  is_served: boolean;
+  is_excluded: boolean;
+  observed_impressions: number;
+  observed_clicks: number;
+  has_location_page: boolean;
+  matched_page_id: string | null;
+  last_evaluated_at: string;
+}
+
+export interface LocalSeoAssessment {
+  id: string;
+  site_id: string;
+  overall_score: number | null;
+  name_consistency_score: number | null;
+  address_consistency_score: number | null;
+  contact_consistency_score: number | null;
+  completeness_score: number | null;
+  issues: string[];
+  evidence: Record<string, unknown>;
+  rule_version: string;
+  created_at: string;
+}
+
+// --------------------------------------------------------- Phase 9: AI search / GEO-AEO
+export interface GeoAeoReadiness {
+  id: string;
+  site_id: string;
+  overall_score: number | null;
+  component_scores: Record<string, number | null>;
+  coverage: Record<string, unknown>;
+  is_provisional: boolean;
+  rule_version: string;
+  created_at: string;
+}
+
+export interface AiVisibilityObservation {
+  id: string;
+  site_id: string;
+  source_platform: string;
+  query: string;
+  observed_date: string;
+  geographic_context: string | null;
+  language: string | null;
+  was_mentioned: boolean;
+  was_cited: boolean;
+  cited_url: string | null;
+  evidence: string | null;
+  limitations: string | null;
+  created_at: string;
+}

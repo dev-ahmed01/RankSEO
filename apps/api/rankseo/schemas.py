@@ -1076,3 +1076,308 @@ class LearningRecordOut(ApiModel):
     preference_score: float
     confidence: str
     updated_at: datetime
+
+
+# ------------------------------------------------------ Phase 7: technical SEO
+class TechnicalIssueOut(ApiModel):
+    id: str
+    site_id: str
+    rule_id: str
+    rule_version: str
+    category: str
+    severity: str
+    confidence: str
+    title: str
+    page_id: str | None
+    page_url: str | None
+    affected_page_ids: list[str]
+    affected_page_count: int
+    evidence: dict[str, Any]
+    remediation: str
+    automation_eligible: bool
+    requires_verification: bool
+    status: str
+    status_note: str | None
+    assigned_user_id: str | None
+    first_detected_at: datetime
+    last_detected_at: datetime
+    resolved_at: datetime | None
+    reopen_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TechnicalIssueDetailOut(BaseModel):
+    issue: TechnicalIssueOut
+    page: PageOut | None
+    provenance: DataProvenance
+
+
+class UpdateTechnicalIssueRequest(BaseModel):
+    status: Literal[
+        "detected", "reviewed", "fix_proposed", "approved", "applied", "verified",
+        "resolved", "false_positive", "accepted_risk", "deferred", "failed_remediation",
+    ]
+    note: str | None = Field(default=None, max_length=2000)
+    assigned_user_id: str | None = None
+
+
+class BulkUpdateTechnicalIssueRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    status: Literal[
+        "detected", "reviewed", "fix_proposed", "approved", "applied", "verified",
+        "resolved", "false_positive", "accepted_risk", "deferred", "failed_remediation",
+    ]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class TechnicalAuditRunOut(ApiModel):
+    id: str
+    site_id: str
+    status: str
+    trigger: str
+    rule_version: str
+    pages_evaluated: int
+    issues_detected: int
+    issues_new: int
+    issues_reopened: int
+    issues_auto_resolved: int
+    coverage: dict[str, Any]
+    error: str | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+class TechnicalHealthCategoryOut(BaseModel):
+    score: float
+    deduction: float
+    open_issue_count: int
+    weight: float
+
+
+class TechnicalHealthOut(BaseModel):
+    overall_score: float | None
+    categories: dict[str, TechnicalHealthCategoryOut]
+    coverage: dict[str, Any]
+    is_provisional: bool
+    rule_version: str
+    history: list[dict[str, Any]] = Field(default_factory=list)
+
+
+# ---------------------------------------------------- Phase 8: content intelligence
+class ContentGapBriefOut(ApiModel):
+    id: str
+    site_id: str
+    page_id: str
+    page_url: str
+    cluster_id: str
+    cluster_label: str
+    intent: str
+    title: str
+    existing_coverage_summary: str
+    coverage_score: float
+    missing_terms: list[str]
+    missing_questions: list[str]
+    suggested_headings: list[str]
+    relevant_business_facts: list[str]
+    suggested_internal_link_page_ids: list[str]
+    priority: float
+    confidence: str
+    evidence: dict[str, Any]
+    status: str
+    status_note: str | None
+    rule_version: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class UpdateContentGapBriefRequest(BaseModel):
+    status: Literal["new", "reviewing", "drafted", "dismissed"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class InternalLinkRecommendationOut(ApiModel):
+    id: str
+    site_id: str
+    source_page_id: str
+    source_page_url: str
+    destination_page_id: str
+    destination_page_url: str
+    suggested_anchor_text: str
+    reason: str
+    topic_similarity: float
+    business_relevance: float
+    estimated_benefit: float
+    confidence: str
+    existing_link_status: str
+    status: str
+    status_note: str | None
+    rule_version: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class UpdateLinkRecommendationRequest(BaseModel):
+    status: Literal["new", "reviewing", "accepted", "dismissed"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class LinkGraphStatsOut(BaseModel):
+    page_count: int
+    orphan_candidates: int
+    avg_inbound_links: float
+    max_depth: int
+
+
+# --------------------------------------------------------- Phase 9: competitors
+class CompetitorDomainOut(ApiModel):
+    id: str
+    site_id: str
+    name: str
+    domain: str
+    geographic_markets: list[str]
+    business_category: str | None
+    relevant_services: list[str]
+    monitoring_scope: list[str]
+    notes: str | None
+    monitoring_frequency: str
+    is_active: bool
+    last_monitored_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateCompetitorDomainRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    domain: str = Field(min_length=3, max_length=300)
+    geographic_markets: list[str] = Field(default_factory=list, max_length=20)
+    business_category: str | None = Field(default=None, max_length=120)
+    relevant_services: list[str] = Field(default_factory=list, max_length=30)
+    monitoring_scope: list[str] = Field(default_factory=list, max_length=20)
+    notes: str | None = Field(default=None, max_length=2000)
+    monitoring_frequency: Literal["manual", "daily", "weekly"] = "manual"
+
+
+class UpdateCompetitorDomainRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    geographic_markets: list[str] | None = Field(default=None, max_length=20)
+    business_category: str | None = Field(default=None, max_length=120)
+    relevant_services: list[str] | None = Field(default=None, max_length=30)
+    monitoring_scope: list[str] | None = Field(default=None, max_length=20)
+    notes: str | None = Field(default=None, max_length=2000)
+    monitoring_frequency: Literal["manual", "daily", "weekly"] | None = None
+    is_active: bool | None = None
+
+
+class CompetitorPageSnapshotOut(ApiModel):
+    id: str
+    competitor_id: str
+    url: str
+    fetched_at: datetime
+    status_code: int | None
+    title: str | None
+    meta_description: str | None
+    word_count: int | None
+    changed_from_previous: bool
+    error: str | None
+
+
+# ---------------------------------------------------------- Phase 9: geographic
+class BusinessLocationOut(ApiModel):
+    id: str
+    site_id: str
+    name: str
+    address_line1: str | None
+    address_line2: str | None
+    city: str
+    region: str | None
+    country: str
+    postal_code: str | None
+    phone: str | None
+    is_physical: bool
+    verified: bool
+    location_page_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateBusinessLocationRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    address_line1: str | None = Field(default=None, max_length=300)
+    address_line2: str | None = Field(default=None, max_length=300)
+    city: str = Field(min_length=1, max_length=120)
+    region: str | None = Field(default=None, max_length=120)
+    country: str = Field(min_length=1, max_length=120)
+    postal_code: str | None = Field(default=None, max_length=40)
+    phone: str | None = Field(default=None, max_length=60)
+    is_physical: bool = True
+    verified: bool = False
+    location_page_id: str | None = None
+
+
+class GeographicEntityOut(ApiModel):
+    id: str
+    site_id: str
+    name: str
+    is_served: bool
+    is_excluded: bool
+    observed_impressions: int
+    observed_clicks: int
+    has_location_page: bool
+    matched_page_id: str | None
+    last_evaluated_at: datetime
+
+
+class LocalSeoAssessmentOut(ApiModel):
+    id: str
+    site_id: str
+    overall_score: float | None
+    name_consistency_score: float | None
+    address_consistency_score: float | None
+    contact_consistency_score: float | None
+    completeness_score: float | None
+    issues: list[str]
+    evidence: dict[str, Any]
+    rule_version: str
+    created_at: datetime
+
+
+# ------------------------------------------------------ Phase 9: AI search / GEO-AEO
+class GeoAeoReadinessOut(ApiModel):
+    id: str
+    site_id: str
+    overall_score: float | None
+    component_scores: dict[str, Any]
+    coverage: dict[str, Any]
+    is_provisional: bool
+    rule_version: str
+    created_at: datetime
+
+
+class AiVisibilityObservationOut(ApiModel):
+    id: str
+    site_id: str
+    source_platform: str
+    query: str
+    observed_date: date
+    geographic_context: str | None
+    language: str | None
+    was_mentioned: bool
+    was_cited: bool
+    cited_url: str | None
+    evidence: str | None
+    limitations: str | None
+    created_at: datetime
+
+
+class CreateAiVisibilityObservationRequest(BaseModel):
+    source_platform: str = Field(min_length=1, max_length=60)
+    query: str = Field(min_length=1, max_length=600)
+    observed_date: date
+    geographic_context: str | None = Field(default=None, max_length=120)
+    language: str | None = Field(default=None, max_length=20)
+    was_mentioned: bool = False
+    was_cited: bool = False
+    cited_url: str | None = Field(default=None, max_length=2048)
+    evidence: str | None = Field(default=None, max_length=4000)
+    limitations: str | None = Field(default=None, max_length=1000)

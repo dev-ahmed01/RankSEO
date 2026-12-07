@@ -1,0 +1,113 @@
+{
+  "hardware": {
+    "cpu_count": 12
+  },
+  "database": "sqlite+pysqlite:///./rankseo_benchmark3.db",
+  "scale": {
+    "pages": 1850,
+    "technical_issues": 1863,
+    "content_gap_briefs": 2,
+    "internal_link_recommendations": 5583,
+    "geographic_entities": 11,
+    "competitive_opportunities": 50
+  },
+  "peak_rss_mb": 266.2,
+  "phases": [
+    {
+      "name": "seed: pages, snapshots and search rows",
+      "seconds": 18.925,
+      "sql_statements": 7689,
+      "peak_rss_mb": 189.6,
+      "detail": {
+        "pages": 1862,
+        "page_query_rows": 99030
+      }
+    },
+    {
+      "name": "prerequisite: opportunity detection (query clusters for geo/content to use)",
+      "seconds": 1.451,
+      "sql_statements": 284,
+      "peak_rss_mb": 266.2,
+      "detail": {
+        "clusters_built": 27
+      }
+    },
+    {
+      "name": "Phase 7: technical audit across 1850 pages",
+      "seconds": 0.308,
+      "sql_statements": 10,
+      "peak_rss_mb": 266.2,
+      "detail": {
+        "pages_evaluated": 1862,
+        "issues_detected": 1863,
+        "issues_new": 1863
+      }
+    },
+    {
+      "name": "Phase 7: second audit run (dedup/reconciliation path)",
+      "seconds": 0.25,
+      "sql_statements": 9,
+      "peak_rss_mb": 266.2,
+      "detail": {
+        "issues_new": 0,
+        "issues_auto_resolved": 0
+      }
+    },
+    {
+      "name": "Phase 8a: content gap detection across 1850 pages",
+      "seconds": 0.074,
+      "sql_statements": 72,
+      "peak_rss_mb": 266.2,
+      "detail": {
+        "gaps_created": 2,
+        "gaps_skipped_insufficient_evidence": 0
+      }
+    },
+    {
+      "name": "Phase 8b: content decay classification across 1850 pages",
+      "seconds": 2.067,
+      "sql_statements": 3756,
+      "peak_rss_mb": 266.2,
+      "detail": {
+        "decay_created": 6,
+        "decay_insufficient_evidence": 1850
+      }
+    },
+    {
+      "name": "Phase 8c: internal linking (token-index candidate retrieval) across 1850 pages",
+      "seconds": 9.125,
+      "sql_statements": 10,
+      "peak_rss_mb": 266.2,
+      "detail": {
+        "linking_created": 5583,
+        "linking_graph_stats": {
+          "page_count": 1862,
+          "orphan_candidates": 1861,
+          "avg_inbound_links": 0.0,
+          "max_depth": 2
+        }
+      }
+    },
+    {
+      "name": "Phase 9: geographic entity sync + local SEO + GEO/AEO readiness",
+      "seconds": 0.477,
+      "sql_statements": 27,
+      "peak_rss_mb": 266.2,
+      "detail": {
+        "geo_entities": 11,
+        "local_seo_overall_score": 100.0,
+        "geo_aeo_overall_score": 91.6
+      }
+    },
+    {
+      "name": "Phase 9: competitive gap detection against 50 seeded competitor snapshots",
+      "seconds": 0.043,
+      "sql_statements": 56,
+      "peak_rss_mb": 266.2,
+      "detail": {
+        "competitive_opportunities_created": 50,
+        "competitive_opportunities_skipped_excluded": 0
+      }
+    }
+  ]
+}
