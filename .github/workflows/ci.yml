@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A push of new commits to the same PR/branch cancels the previous run,
+# so CI time is spent on the latest code, not a queue of stale ones.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API — lint, typecheck via migration drift, tests
+    runs-on: ubuntu-latest
+    env:
+      RANKSEO_ENV: test
+      RANKSEO_SECRET_KEY: ci-test-secret-key-0123456789-0123456789-abcdef
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/requirements.lock
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock ruff==0.17.6 pytest==9.2.0
+
+      - name: Lint (ruff)
+        run: ruff check rankseo tests
+
+      - name: Migration drift check
+        run: |
+          set -eu
+          export RANKSEO_DATABASE_URL="sqlite+pysqlite:///./rankseo_ci.db"
+          rm -f rankseo_ci.db
+          before=$(ls alembic/versions/*.py | sort)
+          python -m alembic upgrade head
+          python -m alembic revision --autogenerate -m "ci drift check"
+          after=$(ls alembic/versions/*.py | sort)
+          new_file=$(comm -13 <(echo "$before") <(echo "$after") || true)
+          rm -f rankseo_ci.db
+          if [ -z "$new_file" ]; then
+            echo "No migration file generated — unexpected, treating as failure."
+            exit 1
+          fi
+          # An empty migration has only `pass` in both upgrade() and downgrade().
+          op_lines=$(grep -c '^\s*op\.' "$new_file" || true)
+          rm -f "$new_file"
+          if [ "$op_lines" -ne 0 ]; then
+            echo "::error::Models changed without a matching migration (found $op_lines op.* call(s)). Run 'alembic revision --autogenerate' locally and commit the result."
+            exit 1
+          fi
+          echo "Migrations match the models exactly."
+
+      - name: Tests
+        run: python -m pytest -q --maxfail=5
+
+  web:
+    name: Web — typecheck, unit tests, build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Unit tests
+        run: npx vitest run
+
+      - name: Build
+        run: npx next build
+        env:
+          RANKSEO_API_ORIGIN: http://127.0.0.1:8000

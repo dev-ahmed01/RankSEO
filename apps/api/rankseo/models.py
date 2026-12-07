@@ -1,0 +1,903 @@
+"""RankSEO domain model.
+
+Tenancy rule: every tenant-owned table carries ``workspace_id`` and, where it
+hangs off a site, a tenant-consistent composite foreign key
+``(site_id, workspace_id) -> sites(id, workspace_id)`` so a row can never be
+re-parented into another tenant.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base, UTCDateTime, pk_column, utcnow
+
+# ---------------------------------------------------------------- enumerations
+ROLE_OWNER = "owner"
+ROLE_EDITOR = "editor"
+ROLE_VIEWER = "viewer"
+ROLES = (ROLE_OWNER, ROLE_EDITOR, ROLE_VIEWER)
+ROLE_RANK = {ROLE_VIEWER: 1, ROLE_EDITOR: 2, ROLE_OWNER: 3}
+
+WORKSPACE_KIND_LIVE = "live"
+WORKSPACE_KIND_DEMO = "demo"
+
+DATA_SOURCE_GSC_API = "gsc_api"
+DATA_SOURCE_GSC_CSV = "gsc_csv"
+DATA_SOURCE_FIXTURE = "fixture"
+DATA_SOURCES = (DATA_SOURCE_GSC_API, DATA_SOURCE_GSC_CSV, DATA_SOURCE_FIXTURE)
+
+JOB_QUEUED = "queued"
+JOB_RUNNING = "running"
+JOB_SUCCEEDED = "succeeded"
+JOB_FAILED = "failed"
+JOB_CANCELLED = "cancelled"
+JOB_CANCELLING = "cancelling"
+JOB_TERMINAL = (JOB_SUCCEEDED, JOB_FAILED, JOB_CANCELLED)
+
+OPP_NEW = "new"
+OPP_REVIEWING = "reviewing"
+OPP_ACCEPTED = "accepted"
+OPP_DISMISSED = "dismissed"
+OPP_DEFERRED = "deferred"
+OPP_STATES = (OPP_NEW, OPP_REVIEWING, OPP_ACCEPTED, OPP_DISMISSED, OPP_DEFERRED)
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+# ------------------------------------------------------------------- identity
+class User(Base, TimestampMixin):
+    __tablename__ = "users"
+
+    id: Mapped[str] = pk_column()
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    email_normalised: Mapped[str] = mapped_column(String(320), nullable=False, unique=True, index=True)
+    full_name: Mapped[str | None] = mapped_column(String(200))
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    password_changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+    memberships: Mapped[list[Membership]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class UserSession(Base):
+    """Server-side session. Only a hash of the token is persisted."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = pk_column()
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    csrf_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    user_agent: Mapped[str | None] = mapped_column(String(300))
+    ip_hash: Mapped[str | None] = mapped_column(String(64))
+
+    user: Mapped[User] = relationship()
+
+
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    __table_args__ = (Index("ix_login_attempts_key_at", "attempt_key", "attempted_at"),)
+
+    id: Mapped[str] = pk_column()
+    attempt_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    email_normalised: Mapped[str | None] = mapped_column(String(320))
+    succeeded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# ------------------------------------------------------------------- tenancy
+class Workspace(Base, TimestampMixin):
+    __tablename__ = "workspaces"
+    __table_args__ = (CheckConstraint("kind in ('live','demo')", name="kind_valid"),)
+
+    id: Mapped[str] = pk_column()
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    slug: Mapped[str] = mapped_column(String(80), nullable=False, unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String(10), default=WORKSPACE_KIND_LIVE, nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("users.id", ondelete="SET NULL"))
+
+    memberships: Mapped[list[Membership]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
+    sites: Mapped[list[Site]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
+
+    @property
+    def is_demo(self) -> bool:
+        return self.kind == WORKSPACE_KIND_DEMO
+
+
+class Membership(Base, TimestampMixin):
+    __tablename__ = "memberships"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "user_id", name="uq_memberships_workspace_id_user_id"),
+        CheckConstraint("role in ('owner','editor','viewer')", name="role_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(String(10), nullable=False)
+
+    workspace: Mapped[Workspace] = relationship(back_populates="memberships")
+    user: Mapped[User] = relationship(back_populates="memberships")
+
+
+class Site(Base, TimestampMixin):
+    __tablename__ = "sites"
+    __table_args__ = (
+        # Composite target for tenant-consistent child foreign keys.
+        UniqueConstraint("id", "workspace_id", name="uq_sites_id_workspace_id"),
+        UniqueConstraint("workspace_id", "property_key", name="uq_sites_workspace_id_property_key"),
+        CheckConstraint("property_kind in ('url_prefix','domain')", name="property_kind_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Canonical origin, e.g. https://example.com
+    origin: Mapped[str] = mapped_column(String(300), nullable=False)
+    # Authorised URL prefix for crawling, e.g. https://example.com/uk/
+    url_prefix: Mapped[str] = mapped_column(String(500), nullable=False)
+    property_kind: Mapped[str] = mapped_column(String(20), default="url_prefix", nullable=False)
+    # Normalised uniqueness key (origin + prefix path)
+    property_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    verification_method: Mapped[str | None] = mapped_column(String(40))
+    authorisation_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_fixture_origin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    crawl_max_pages: Mapped[int | None] = mapped_column(Integer)
+    crawl_requests_per_second: Mapped[float | None] = mapped_column(Float)
+    gsc_property_id: Mapped[str | None] = mapped_column(String(300))
+    default_data_source: Mapped[str | None] = mapped_column(String(20))
+    archived_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    workspace: Mapped[Workspace] = relationship(back_populates="sites")
+    business_profile: Mapped[BusinessProfile | None] = relationship(
+        back_populates="site", uselist=False, cascade="all, delete-orphan"
+    )
+
+
+class BusinessProfile(Base, TimestampMixin):
+    """Verified business facts. Exclusions here are hard blocks for intelligence."""
+
+    __tablename__ = "business_profiles"
+    __table_args__ = (
+        UniqueConstraint("site_id", name="uq_business_profiles_site_id"),
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_business_profiles_site_id_workspace_id",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    business_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str | None] = mapped_column(String(120))
+    locale: Mapped[str] = mapped_column(String(20), default="en-GB", nullable=False)
+    brand_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    served_countries: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    served_cities: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    served_services: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    excluded_locations: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    excluded_services: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    synonyms: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    brand_constraints: Mapped[str | None] = mapped_column(Text)
+    conversion_goals: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    scoring_settings: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+
+    site: Mapped[Site] = relationship(back_populates="business_profile")
+
+
+class VerificationChallenge(Base, TimestampMixin):
+    __tablename__ = "verification_challenges"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_verification_challenges_site_id_workspace_id",
+        ),
+        Index("ix_verification_challenges_site_id_status", "site_id", "status"),
+        CheckConstraint("method in ('dns_txt','well_known','google_property')", name="method_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    method: Mapped[str] = mapped_column(String(30), nullable=False)
+    token: Mapped[str] = mapped_column(String(80), nullable=False)
+    expected_value: Mapped[str] = mapped_column(String(300), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class IntegrationConnection(Base, TimestampMixin):
+    """A connected external data provider. Refresh tokens are stored encrypted."""
+
+    __tablename__ = "integration_connections"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "provider", "external_account", name="uq_integration_connections_wpe"),
+        CheckConstraint("status in ('pending','connected','error','revoked','disconnected')", name="status_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    external_account: Mapped[str] = mapped_column(String(320), nullable=False, default="")
+    scopes: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    refresh_token_encrypted: Mapped[str | None] = mapped_column(Text)
+    access_token_encrypted: Mapped[str | None] = mapped_column(Text)
+    access_token_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    available_properties: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    connected_by_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("users.id", ondelete="SET NULL"))
+    connected_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_sync_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    is_mock: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class OAuthState(Base):
+    __tablename__ = "oauth_states"
+
+    id: Mapped[str] = pk_column()
+    state_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    code_verifier: Mapped[str] = mapped_column(String(200), nullable=False)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    session_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    redirect_to: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+# ------------------------------------------------------------ jobs and audit
+class JobRun(Base):
+    __tablename__ = "job_runs"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_job_runs_idempotency_key"),
+        Index("ix_job_runs_status_queued_at", "status", "queued_at"),
+        Index("ix_job_runs_workspace_id_site_id_kind", "workspace_id", "site_id", "kind"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    site_id: Mapped[str | None] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=JOB_QUEUED, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(200))
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    progress: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    progress_message: Mapped[str | None] = mapped_column(String(300))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    locked_by: Mapped[str | None] = mapped_column(String(80))
+    locked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    queued_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    run_after: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    __table_args__ = (
+        Index("ix_audit_events_workspace_id_created_at", "workspace_id", "created_at"),
+        Index("ix_audit_events_workspace_id_action", "workspace_id", "action"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    actor_user_id: Mapped[str | None] = mapped_column(String(32))
+    actor_email: Mapped[str | None] = mapped_column(String(320))
+    action: Mapped[str] = mapped_column(String(80), nullable=False)
+    target_type: Mapped[str | None] = mapped_column(String(60))
+    target_id: Mapped[str | None] = mapped_column(String(64))
+    summary: Mapped[str | None] = mapped_column(String(500))
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    ip_hash: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# ------------------------------------------------------------------- crawling
+class CrawlRun(Base):
+    __tablename__ = "crawl_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_crawl_runs_site_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_crawl_runs_id_workspace_id"),
+        Index("ix_crawl_runs_site_id_started_at", "site_id", "started_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    job_run_id: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(20), default=JOB_QUEUED, nullable=False)
+    trigger: Mapped[str] = mapped_column(String(30), default="manual", nullable=False)
+    max_pages: Mapped[int] = mapped_column(Integer, default=1000, nullable=False)
+    max_depth: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
+    requests_per_second: Mapped[float] = mapped_column(Float, default=2.0, nullable=False)
+    robots_respected: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    pages_discovered: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pages_fetched: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pages_failed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pages_blocked: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    issues_summary: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    data_source: Mapped[str] = mapped_column(String(20), default="live_crawl", nullable=False)
+
+
+class Page(Base, TimestampMixin):
+    """Current page inventory (one row per normalised URL per site)."""
+
+    __tablename__ = "pages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_pages_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "url", name="uq_pages_site_id_url"),
+        UniqueConstraint("id", "workspace_id", name="uq_pages_id_workspace_id"),
+        Index("ix_pages_site_id_status_code", "site_id", "status_code"),
+        Index("ix_pages_site_id_last_crawled_at", "site_id", "last_crawled_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    url_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="/")
+    final_url: Mapped[str | None] = mapped_column(String(2048))
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    last_crawled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_crawl_run_id: Mapped[str | None] = mapped_column(String(32))
+    discovered_via: Mapped[str | None] = mapped_column(String(30))
+    depth: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status_code: Mapped[int | None] = mapped_column(Integer)
+    response_time_ms: Mapped[int | None] = mapped_column(Integer)
+    content_type: Mapped[str | None] = mapped_column(String(120))
+    title: Mapped[str | None] = mapped_column(String(1000))
+    meta_description: Mapped[str | None] = mapped_column(Text)
+    h1: Mapped[str | None] = mapped_column(String(1000))
+    canonical_url: Mapped[str | None] = mapped_column(String(2048))
+    robots_meta: Mapped[str | None] = mapped_column(String(300))
+    x_robots_tag: Mapped[str | None] = mapped_column(String(300))
+    word_count: Mapped[int | None] = mapped_column(Integer)
+    content_fingerprint: Mapped[str | None] = mapped_column(String(64), index=True)
+    internal_link_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    inbound_internal_links: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    has_json_ld: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    json_ld_valid: Mapped[bool | None] = mapped_column(Boolean)
+    json_ld_types: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    hreflang: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    headings: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    visible_text_excerpt: Mapped[str | None] = mapped_column(Text)
+    # crawl_eligible: our crawler was allowed to fetch it (robots + scope)
+    crawl_eligible: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    crawl_block_reason: Mapped[str | None] = mapped_column(String(120))
+    # inferred_indexable: derived from status/canonical/robots, NOT Google truth
+    inferred_indexable: Mapped[bool | None] = mapped_column(Boolean)
+    indexability_reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    # google_index_status: only ever set from an authoritative Google source
+    google_index_status: Mapped[str] = mapped_column(String(20), default="unknown", nullable=False)
+    google_index_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    is_canonical_self: Mapped[bool | None] = mapped_column(Boolean)
+    issues: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    redirect_chain: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    data_source: Mapped[str] = mapped_column(String(20), default="live_crawl", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class PageSnapshot(Base):
+    """Immutable per-crawl observation of a page."""
+
+    __tablename__ = "page_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_page_snapshots_page_id_workspace_id",
+        ),
+        UniqueConstraint("page_id", "crawl_run_id", name="uq_page_snapshots_page_id_crawl_run_id"),
+        Index("ix_page_snapshots_page_id_captured_at", "page_id", "captured_at"),
+        Index("ix_page_snapshots_crawl_run_id", "crawl_run_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    crawl_run_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    captured_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    status_code: Mapped[int | None] = mapped_column(Integer)
+    response_time_ms: Mapped[int | None] = mapped_column(Integer)
+    final_url: Mapped[str | None] = mapped_column(String(2048))
+    title: Mapped[str | None] = mapped_column(String(1000))
+    meta_description: Mapped[str | None] = mapped_column(Text)
+    h1: Mapped[str | None] = mapped_column(String(1000))
+    canonical_url: Mapped[str | None] = mapped_column(String(2048))
+    robots_meta: Mapped[str | None] = mapped_column(String(300))
+    x_robots_tag: Mapped[str | None] = mapped_column(String(300))
+    word_count: Mapped[int | None] = mapped_column(Integer)
+    content_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    headings: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    hreflang: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    json_ld_types: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    json_ld_valid: Mapped[bool | None] = mapped_column(Boolean)
+    issues: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    redirect_chain: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    inferred_indexable: Mapped[bool | None] = mapped_column(Boolean)
+    indexability_reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    visible_text_excerpt: Mapped[str | None] = mapped_column(Text)
+    data_source: Mapped[str] = mapped_column(String(20), default="live_crawl", nullable=False)
+
+
+class PageLink(Base):
+    __tablename__ = "page_links"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["from_page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_page_links_from_page_id_workspace_id",
+        ),
+        UniqueConstraint("crawl_run_id", "from_page_id", "to_url", name="uq_page_links_run_from_to"),
+        Index("ix_page_links_site_id_to_url", "site_id", "to_url"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    crawl_run_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    from_page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    to_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    to_page_id: Mapped[str | None] = mapped_column(String(32))
+    anchor_text: Mapped[str | None] = mapped_column(String(500))
+    rel: Mapped[str | None] = mapped_column(String(120))
+    is_internal: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# --------------------------------------------------------- search performance
+class SearchImport(Base):
+    """Provenance record for every ingestion (API sync, CSV import or fixture)."""
+
+    __tablename__ = "search_imports"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_search_imports_site_id_workspace_id",
+        ),
+        Index("ix_search_imports_site_id_created_at", "site_id", "created_at"),
+        CheckConstraint("source in ('gsc_api','gsc_csv','fixture')", name="source_valid"),
+        CheckConstraint("grain in ('site_daily','page_daily','page_query_daily','aggregate_period')", name="grain_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    grain: Mapped[str] = mapped_column(String(30), nullable=False)
+    property_id: Mapped[str | None] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    filename: Mapped[str | None] = mapped_column(String(300))
+    file_bytes: Mapped[int | None] = mapped_column(Integer)
+    period_start: Mapped[date | None] = mapped_column(Date)
+    period_end: Mapped[date | None] = mapped_column(Date)
+    rows_received: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rows_accepted: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rows_rejected: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rows_duplicate: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rejection_report: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    coverage_notes: Mapped[str | None] = mapped_column(Text)
+    is_aggregate_period: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class SearchSiteDaily(Base):
+    __tablename__ = "search_site_daily"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_search_site_daily_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "date", "source", name="uq_search_site_daily_site_date_source"),
+        Index("ix_search_site_daily_site_id_date", "site_id", "date"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sum_top_position: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    import_id: Mapped[str | None] = mapped_column(String(32))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class SearchPageDaily(Base):
+    __tablename__ = "search_page_daily"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_search_page_daily_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "date", "page_url_hash", "source", name="uq_search_page_daily_key"),
+        Index("ix_search_page_daily_site_id_date", "site_id", "date"),
+        Index("ix_search_page_daily_site_id_page_url_hash_date", "site_id", "page_url_hash", "date"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    page_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    page_url_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    page_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sum_top_position: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    import_id: Mapped[str | None] = mapped_column(String(32))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class SearchPageQueryDaily(Base):
+    __tablename__ = "search_page_query_daily"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_search_page_query_daily_site_id_workspace_id",
+        ),
+        UniqueConstraint(
+            "site_id", "date", "page_url_hash", "query_hash", "device", "country", "source",
+            name="uq_search_page_query_daily_key",
+        ),
+        Index("ix_search_page_query_daily_site_id_date", "site_id", "date"),
+        Index("ix_search_page_query_daily_site_id_query_hash_date", "site_id", "query_hash", "date"),
+        Index("ix_search_page_query_daily_site_id_page_url_hash_date", "site_id", "page_url_hash", "date"),
+        Index("ix_search_page_query_daily_site_id_impressions", "site_id", "impressions"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    page_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    page_url_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    page_id: Mapped[str | None] = mapped_column(String(32))
+    query: Mapped[str] = mapped_column(String(600), nullable=False)
+    query_normalised: Mapped[str] = mapped_column(String(600), nullable=False)
+    query_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    device: Mapped[str] = mapped_column(String(16), default="all", nullable=False)
+    country: Mapped[str] = mapped_column(String(8), default="all", nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sum_top_position: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    import_id: Mapped[str | None] = mapped_column(String(32))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class SearchAggregatePeriod(Base):
+    """Aggregate-period CSV exports. Never treated as daily observations."""
+
+    __tablename__ = "search_aggregate_period"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_search_aggregate_period_site_id_workspace_id",
+        ),
+        UniqueConstraint(
+            "site_id", "period_start", "period_end", "dimension", "dimension_value_hash", "source",
+            name="uq_search_aggregate_period_key",
+        ),
+        Index("ix_search_aggregate_period_site_id_dimension", "site_id", "dimension"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    dimension: Mapped[str] = mapped_column(String(20), nullable=False)  # query | page | country | device
+    dimension_value: Mapped[str] = mapped_column(String(2048), nullable=False)
+    dimension_value_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ctr: Mapped[float | None] = mapped_column(Float)
+    position: Mapped[float | None] = mapped_column(Float)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    import_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class SyncWatermark(Base):
+    """Per-site ingestion watermark for idempotent daily sync."""
+
+    __tablename__ = "sync_watermarks"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_sync_watermarks_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "source", name="uq_sync_watermarks_site_id_source"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    earliest_date: Mapped[date | None] = mapped_column(Date)
+    latest_date: Mapped[date | None] = mapped_column(Date)
+    final_through_date: Mapped[date | None] = mapped_column(Date)
+    last_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    dates_pending: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+
+
+# -------------------------------------------------------------- intelligence
+class QueryCluster(Base, TimestampMixin):
+    __tablename__ = "query_clusters"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_query_clusters_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "cluster_key", name="uq_query_clusters_site_id_cluster_key"),
+        UniqueConstraint("id", "workspace_id", name="uq_query_clusters_id_workspace_id"),
+        Index("ix_query_clusters_site_id_impressions", "site_id", "impressions"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    cluster_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    label: Mapped[str] = mapped_column(String(300), nullable=False)
+    locale: Mapped[str] = mapped_column(String(20), default="en-GB", nullable=False)
+    head_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    intent: Mapped[str] = mapped_column(String(20), default="unknown", nullable=False)
+    intent_confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    is_branded: Mapped[bool | None] = mapped_column(Boolean)
+    geo_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    service_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    query_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ctr: Mapped[float | None] = mapped_column(Float)
+    avg_position: Mapped[float | None] = mapped_column(Float)
+    window_start: Mapped[date | None] = mapped_column(Date)
+    window_end: Mapped[date | None] = mapped_column(Date)
+    is_excluded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    exclusion_reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    manual_override: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    data_source: Mapped[str] = mapped_column(String(20), default=DATA_SOURCE_GSC_API, nullable=False)
+
+
+class ClusterMember(Base):
+    __tablename__ = "cluster_members"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["cluster_id", "workspace_id"], ["query_clusters.id", "query_clusters.workspace_id"],
+            ondelete="CASCADE", name="fk_cluster_members_cluster_id_workspace_id",
+        ),
+        UniqueConstraint("cluster_id", "query_hash", name="uq_cluster_members_cluster_id_query_hash"),
+        Index("ix_cluster_members_site_id_query_hash", "site_id", "query_hash"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    cluster_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    query: Mapped[str] = mapped_column(String(600), nullable=False)
+    query_normalised: Mapped[str] = mapped_column(String(600), nullable=False)
+    query_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    similarity: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sum_top_position: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    assignment: Mapped[str] = mapped_column(String(20), default="auto", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class OpportunityRun(Base):
+    __tablename__ = "opportunity_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_opportunity_runs_site_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_opportunity_runs_id_workspace_id"),
+        Index("ix_opportunity_runs_site_id_started_at", "site_id", "started_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    job_run_id: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(20), default=JOB_RUNNING, nullable=False)
+    trigger: Mapped[str] = mapped_column(String(30), default="manual", nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    weights: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    current_window_start: Mapped[date | None] = mapped_column(Date)
+    current_window_end: Mapped[date | None] = mapped_column(Date)
+    prior_window_start: Mapped[date | None] = mapped_column(Date)
+    prior_window_end: Mapped[date | None] = mapped_column(Date)
+    window_days: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    ctr_baselines: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    clusters_built: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    opportunities_created: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    opportunities_updated: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    opportunities_closed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    excluded_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    data_source: Mapped[str] = mapped_column(String(20), default=DATA_SOURCE_GSC_API, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class Opportunity(Base, TimestampMixin):
+    __tablename__ = "opportunities"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_opportunities_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "dedupe_key", name="uq_opportunities_site_id_dedupe_key"),
+        UniqueConstraint("id", "workspace_id", name="uq_opportunities_id_workspace_id"),
+        Index("ix_opportunities_site_id_score", "site_id", "score"),
+        Index("ix_opportunities_site_id_status_score", "site_id", "status", "score"),
+        Index("ix_opportunities_site_id_type", "site_id", "type"),
+        CheckConstraint("status in ('new','reviewing','accepted','dismissed','deferred')", name="status_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    type: Mapped[str] = mapped_column(String(40), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), default="opportunity", nullable=False)  # opportunity | diagnosis
+    page_id: Mapped[str | None] = mapped_column(String(32))
+    page_url: Mapped[str | None] = mapped_column(String(2048))
+    cluster_id: Mapped[str | None] = mapped_column(String(32))
+    cluster_label: Mapped[str | None] = mapped_column(String(300))
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    recommended_action: Mapped[str] = mapped_column(String(40), nullable=False)
+    recommendation_detail: Mapped[str | None] = mapped_column(Text)
+    reason_codes: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    explanation: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    score: Mapped[float | None] = mapped_column(Float)
+    score_display: Mapped[int | None] = mapped_column(Integer)
+    score_components: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    is_provisional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ctr: Mapped[float | None] = mapped_column(Float)
+    avg_position: Mapped[float | None] = mapped_column(Float)
+    baseline_ctr: Mapped[float | None] = mapped_column(Float)
+    baseline_sample: Mapped[int | None] = mapped_column(Integer)
+    incremental_clicks_estimate: Mapped[float | None] = mapped_column(Float)
+    trend_change_pct: Mapped[float | None] = mapped_column(Float)
+    requires_review: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_excluded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    exclusion_reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=OPP_NEW, nullable=False)
+    status_note: Mapped[str | None] = mapped_column(Text)
+    status_changed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    status_changed_by_id: Mapped[str | None] = mapped_column(String(32))
+    owner_user_id: Mapped[str | None] = mapped_column(String(32))
+    dismissed_score: Mapped[float | None] = mapped_column(Float)
+    reopen_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    first_seen_run_id: Mapped[str | None] = mapped_column(String(32))
+    last_run_id: Mapped[str | None] = mapped_column(String(32))
+    last_evaluated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    window_start: Mapped[date | None] = mapped_column(Date)
+    window_end: Mapped[date | None] = mapped_column(Date)
+    data_source: Mapped[str] = mapped_column(String(20), default=DATA_SOURCE_GSC_API, nullable=False)
+
+
+class OpportunityEvidence(Base):
+    __tablename__ = "opportunity_evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["opportunity_id", "workspace_id"], ["opportunities.id", "opportunities.workspace_id"],
+            ondelete="CASCADE", name="fk_opportunity_evidence_opportunity_id_workspace_id",
+        ),
+        Index("ix_opportunity_evidence_opportunity_id_kind", "opportunity_id", "kind"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    opportunity_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    label: Mapped[str] = mapped_column(String(200), nullable=False)
+    value: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    source: Mapped[str] = mapped_column(String(30), nullable=False)
+    observed_from: Mapped[date | None] = mapped_column(Date)
+    observed_to: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class ExcludedQueryLog(Base):
+    """Queries rejected by hard business exclusions, kept for the exclusion report."""
+
+    __tablename__ = "excluded_query_log"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_excluded_query_log_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "run_id", "query_hash", name="uq_excluded_query_log_key"),
+        Index("ix_excluded_query_log_site_id_impressions", "site_id", "impressions"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    run_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    query: Mapped[str] = mapped_column(String(600), nullable=False)
+    query_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    cluster_label: Mapped[str | None] = mapped_column(String(300))
+    impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    matched_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)

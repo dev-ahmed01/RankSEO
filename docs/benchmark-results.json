@@ -1,0 +1,98 @@
+{
+  "generated_at": "2026-12-06T23:16:21",
+  "hardware": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
+    "python": "3.15.2",
+    "cpu_count": 12
+  },
+  "database": "sqlite+pysqlite:///./rankseo_bench.db",
+  "scale": {
+    "pages": 1012,
+    "page_query_rows": 57810,
+    "clusters": 27,
+    "opportunities": 33
+  },
+  "peak_rss_mb": 218.7,
+  "phases": [
+    {
+      "phase": "seed: pages, snapshots and search rows",
+      "seconds": 12.696,
+      "sql_statements": 4247,
+      "peak_rss_mb": 149.5,
+      "detail": {
+        "pages": 1012,
+        "page_query_rows": 57810
+      }
+    },
+    {
+      "phase": "read: overview dashboard payload",
+      "seconds": 0.143,
+      "sql_statements": 15,
+      "peak_rss_mb": 149.5
+    },
+    {
+      "phase": "read: overview again (warm cache)",
+      "seconds": 0.143,
+      "sql_statements": 15,
+      "peak_rss_mb": 149.5
+    },
+    {
+      "phase": "read: page inventory, first 50 of N",
+      "seconds": 0.004,
+      "sql_statements": 1,
+      "peak_rss_mb": 149.5,
+      "detail": {
+        "rows_returned": 50
+      }
+    },
+    {
+      "phase": "read: page inventory, deep page (offset 900)",
+      "seconds": 0.005,
+      "sql_statements": 1,
+      "peak_rss_mb": 149.5,
+      "detail": {
+        "rows_returned": 50
+      }
+    },
+    {
+      "phase": "compute: full opportunity detection run",
+      "seconds": 0.899,
+      "sql_statements": 276,
+      "peak_rss_mb": 216.3,
+      "detail": {
+        "clusters": 27,
+        "opportunities_created": 33,
+        "clusters_excluded": 5
+      }
+    },
+    {
+      "phase": "compute: idempotent re-run (no new data)",
+      "seconds": 0.87,
+      "sql_statements": 191,
+      "peak_rss_mb": 218.7,
+      "detail": {
+        "created": 0,
+        "updated": 31
+      }
+    },
+    {
+      "phase": "read: opportunities table, sorted by score",
+      "seconds": 0.004,
+      "sql_statements": 1,
+      "peak_rss_mb": 218.7,
+      "detail": {
+        "rows_returned": 33
+      }
+    },
+    {
+      "phase": "read: cluster list, sorted by impressions",
+      "seconds": 0.002,
+      "sql_statements": 1,
+      "peak_rss_mb": 218.7,
+      "detail": {
+        "rows_returned": 27
+      }
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+# Local/VPS deployment. One Postgres, one API, one worker (same image,
+# different command — see apps/api/Dockerfile), one web frontend.
+#
+# Quick start:
+#   cp apps/api/.env.example apps/api/.env   # then edit the secrets
+#   docker compose up --build
+#
+# First run only, in a second terminal:
+#   docker compose exec api python -m rankseo.cli create-owner \
+#     --email you@example.com --workspace "My company"
+#   docker compose exec api python -m rankseo.cli seed-demo --run-intelligence
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rankseo
+      POSTGRES_PASSWORD: rankseo
+      POSTGRES_DB: rankseo
+    volumes:
+      - rankseo-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rankseo -d rankseo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "127.0.0.1:5432:5432" # local inspection only; remove for a public VPS
+
+  migrate:
+    build:
+      context: ./apps/api
+    env_file:
+      - ./apps/api/.env
+    environment:
+      RANKSEO_DATABASE_URL: postgresql+psycopg://rankseo:rankseo@db:5432/rankseo
+    command: ["python", "-m", "rankseo.cli", "init-db"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ./apps/api
+    restart: unless-stopped
+    env_file:
+      - ./apps/api/.env
+    environment:
+      RANKSEO_DATABASE_URL: postgresql+psycopg://rankseo:rankseo@db:5432/rankseo
+      RANKSEO_ALLOWED_ORIGINS: http://localhost:3000
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    build:
+      context: ./apps/api
+    restart: unless-stopped
+    env_file:
+      - ./apps/api/.env
+    environment:
+      RANKSEO_DATABASE_URL: postgresql+psycopg://rankseo:rankseo@db:5432/rankseo
+    command: ["python", "-m", "rankseo.worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: ./apps/web
+    restart: unless-stopped
+    environment:
+      RANKSEO_API_ORIGIN: http://api:8000
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  rankseo-db-data:
