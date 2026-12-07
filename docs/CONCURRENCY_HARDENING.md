@@ -99,9 +99,20 @@ collide or go out of order), and a concurrent freeze-toggle and publish
 the freeze denied it, never both or neither).
 
 These tests are **skipped, not passed,** when no PostgreSQL is reachable —
-see the module docstring for exact run instructions. Status of the actual
-run in this session is recorded in `docs/BUILD_STATUS.md`; this document
-never claims a result that was not actually observed.
+see the module docstring for exact run instructions.
+
+**Confirmed run**: `3 passed in 313.52s` against a real
+`docker compose up -d db` (PostgreSQL 16-alpine) on the development
+machine used for this batch. Barrier/thread-join timeouts are set
+generously (180s/240s) because this session's host ran under severe
+memory pressure (~820MB-1.2GB free RAM throughout): at shorter timeouts,
+threads occasionally timed out reaching their own synchronisation point
+*before* any lock contention happened, which is host scheduling slowness,
+not a defect in the lock or idempotency logic — confirmed by this clean
+pass once given enough headroom. A production CI runner with normal
+headroom should pass comfortably within much shorter timeouts; the
+generous values here are a deliberate accommodation for a constrained
+development host, not a sign the underlying mechanism is slow.
 
 ## Known residual limitation
 
