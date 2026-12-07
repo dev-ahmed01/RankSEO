@@ -194,11 +194,19 @@ def cmd_sweep_experiments(args: argparse.Namespace) -> int:
     with Batch 1's documented architecture decision not to run an
     in-process Celery/Redis-style beat scheduler.
     """
+    from .db import utcnow
     from .jobs import DuplicateJobError, enqueue
     from .models import EXPERIMENT_STATUS_MEASURING, Experiment, Site
     from .tasks import JOB_EXPERIMENT_SWEEP
 
     queued = 0
+    # One sweep per site per UTC calendar day: a deterministic idempotency
+    # key so an overlapping or re-fired cron invocation (a slow previous
+    # run still finishing, a misconfigured schedule, an operator running
+    # the command twice by hand) can never queue a second concurrent sweep
+    # for the same site — enqueue()'s existing duplicate-prevention only
+    # triggers when a key is actually supplied.
+    today = utcnow().date().isoformat()
     with session_scope() as session:
         site_ids = {
             row[0] for row in session.execute(
@@ -210,7 +218,10 @@ def cmd_sweep_experiments(args: argparse.Namespace) -> int:
             if site is None:
                 continue
             try:
-                enqueue(session, kind=JOB_EXPERIMENT_SWEEP, workspace_id=site.workspace_id, site_id=site.id, payload={})
+                enqueue(
+                    session, kind=JOB_EXPERIMENT_SWEEP, workspace_id=site.workspace_id, site_id=site.id, payload={},
+                    idempotency_key=f"experiment_sweep:{site.id}:{today}",
+                )
                 queued += 1
             except DuplicateJobError:
                 pass

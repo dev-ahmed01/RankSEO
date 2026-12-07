@@ -1318,6 +1318,11 @@ class DeploymentManifest(Base):
             name="fk_deployment_manifests_site_id_workspace_id",
         ),
         UniqueConstraint("site_id", "version_number", name="uq_deployment_manifests_site_version"),
+        # Batch 2.1: a database-level backstop for duplicate publish/rollback
+        # requests, independent of the application-level row lock in
+        # publish/deployment.py — even if two requests somehow reached the
+        # insert concurrently, only one can ever hold this key.
+        UniqueConstraint("idempotency_key", name="uq_deployment_manifests_idempotency_key"),
     )
 
     id: Mapped[str] = pk_column()
@@ -1344,7 +1349,12 @@ class MetadataVersion(Base, TimestampMixin):
         ),
         UniqueConstraint("id", "workspace_id", name="uq_metadata_versions_id_workspace_id"),
         Index("ix_metadata_versions_site_id_page_id", "site_id", "page_id"),
-        Index("ix_metadata_versions_site_id_version_number", "site_id", "version_number"),
+        # Batch 2.1: was a plain (non-unique) index; a unique constraint is
+        # the database-level backstop against two concurrent publishes ever
+        # allocating the same version number for a site, on top of the
+        # application-level row lock that should prevent it from happening
+        # in the first place.
+        UniqueConstraint("site_id", "version_number", name="uq_metadata_versions_site_version"),
     )
 
     id: Mapped[str] = pk_column()

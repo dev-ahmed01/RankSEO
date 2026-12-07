@@ -41,9 +41,19 @@ from .actions import apply_action, automation_is_authorised, decide_action
 from .contamination import detect_contamination
 from .metrics import WindowMetrics, aggregate_window
 from .scheduling import is_window_complete
-from .statistics import evaluate_controlled_group, evaluate_single_page
+from .statistics import assess_pretreatment_balance, evaluate_controlled_group, evaluate_single_page
 
-RULE_VERSION = "experiment-2026.01-v1"
+RULE_VERSION = "experiment-2026.01-v2"
+
+#: Senior-statistical-review addition: an experiment whose window keeps
+#: extending because evidence stays insufficient is not allowed to keep
+#: re-testing forever — each extension is a genuine new look at more data,
+#: and testing repeatedly without a correction inflates the false-positive
+#: rate the longer it continues ("premature repeated significance
+#: testing"). After this many insufficient-evidence extensions, the
+#: experiment is concluded as inconclusive and handed to a human instead
+#: of being tested again.
+MAX_WINDOW_EXTENSIONS = 2
 
 
 def _combine(windows: list[WindowMetrics], start, end) -> WindowMetrics:
@@ -74,6 +84,7 @@ def run_evaluation(
         "treatment_baseline": treatment_baseline.as_dict(), "treatment_observation": treatment_observation.as_dict(),
     }
 
+    pretreatment_flags: list[str] = []
     if experiment.mode == MODE_CONTROLLED_GROUP:
         control_page_ids = [
             m.page_id for m in session.execute(
@@ -87,13 +98,53 @@ def run_evaluation(
         control_observation = _combine(control_observations, experiment.observation_start, experiment.observation_end)
         evidence["control_baseline"] = control_baseline.as_dict()
         evidence["control_observation"] = control_observation.as_dict()
-        result = evaluate_controlled_group(treatment_baseline, treatment_observation, control_baseline, control_observation)
+
+        # Senior-statistical-review additions: (a) were treatment and
+        # control actually comparable before the change, and (b) does the
+        # control group's own page-to-page variance, not just pooled
+        # impression noise, support the uncertainty this result reports.
+        balanced, balance_note = assess_pretreatment_balance(treatment_baseline, control_baseline)
+        evidence["pretreatment_balance"] = balance_note
+        if not balanced:
+            pretreatment_flags.append(f"pretreatment_imbalance: {balance_note}")
+
+        control_page_deltas = [
+            (obs.ctr - base.ctr) for base, obs in zip(control_baselines, control_observations, strict=False)
+            if base.ctr is not None and obs.ctr is not None
+        ]
+        result = evaluate_controlled_group(
+            treatment_baseline, treatment_observation, control_baseline, control_observation,
+            control_page_deltas=control_page_deltas,
+        )
     else:
         result = evaluate_single_page(treatment_baseline, treatment_observation)
 
-    contamination_flags = detect_contamination(session, experiment=experiment, treatment_baseline=treatment_baseline, treatment_observation=treatment_observation)
+    contamination_flags = [*pretreatment_flags, *detect_contamination(
+        session, experiment=experiment, treatment_baseline=treatment_baseline, treatment_observation=treatment_observation,
+    )]
     decision = DECISION_EXPERIMENT_COMPROMISED if contamination_flags else result.decision
     evidence["statistical_notes"] = result.notes
+    evidence["causal_claim"] = result.causal_claim
+
+    # Senior-statistical-review addition: bound how many times an
+    # unresolved experiment may keep extending and re-testing (see
+    # MAX_WINDOW_EXTENSIONS) rather than allowing indefinite re-testing of
+    # growing data to eventually cross significance by chance alone.
+    if decision == DECISION_INSUFFICIENT_EVIDENCE:
+        prior_extensions = session.execute(
+            select(ExperimentEvaluation).where(ExperimentEvaluation.experiment_id == experiment.id, ExperimentEvaluation.decision == DECISION_INSUFFICIENT_EVIDENCE)
+        ).scalars().all()
+        if len(prior_extensions) >= MAX_WINDOW_EXTENSIONS:
+            evidence["sequential_testing_note"] = (
+                f"Reached the maximum of {MAX_WINDOW_EXTENSIONS} window extensions with evidence still "
+                f"insufficient; concluding as inconclusive rather than continuing to re-test growing data "
+                f"indefinitely (controls premature repeated significance testing)."
+            )
+            return _persist(
+                session, experiment, decision=DECISION_INSUFFICIENT_EVIDENCE, effect_size=result.effect_size,
+                z_score=result.z_score, confidence=result.confidence, contamination_flags=contamination_flags,
+                evidence=evidence, actor=actor, auto_apply=False, extensions_exhausted=True,
+            )
 
     return _persist(
         session, experiment, decision=decision, effect_size=result.effect_size, z_score=result.z_score,
@@ -105,9 +156,15 @@ def run_evaluation(
 def _persist(
     session: Session, experiment: Experiment, *, decision: str, confidence: str, evidence: dict,
     actor: User | None, auto_apply: bool | None, effect_size: float | None = None, z_score: float | None = None,
-    contamination_flags: list[str] | None = None,
+    contamination_flags: list[str] | None = None, extensions_exhausted: bool = False,
 ) -> ExperimentEvaluation:
-    action, reason = decide_action(decision, consecutive_non_improved_count=experiment.consecutive_non_improved_count)
+    if extensions_exhausted:
+        action, reason = "investigate", (
+            f"Reached the maximum of {MAX_WINDOW_EXTENSIONS} window extensions with evidence still insufficient; "
+            f"handed to a human rather than extended again."
+        )
+    else:
+        action, reason = decide_action(decision, consecutive_non_improved_count=experiment.consecutive_non_improved_count)
 
     evaluation = ExperimentEvaluation(
         workspace_id=experiment.workspace_id, experiment_id=experiment.id, decision=decision, effect_size=effect_size,
@@ -117,7 +174,12 @@ def _persist(
     session.add(evaluation)
     session.flush()
 
-    if decision == DECISION_CONTINUE_MONITORING:
+    if extensions_exhausted:
+        # Concluded as inconclusive rather than extended again — status
+        # moves out of "measuring" so a human sees it needs a look,
+        # without silently re-testing the same growing dataset forever.
+        experiment.status = EXPERIMENT_STATUS_EVALUATED
+    elif decision == DECISION_CONTINUE_MONITORING:
         pass  # status stays measuring; nothing else to update yet
     elif decision == DECISION_INSUFFICIENT_EVIDENCE:
         experiment.observation_end = experiment.observation_end + timedelta(days=experiment.observation_days)

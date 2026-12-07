@@ -407,6 +407,19 @@ def test_viewer_cannot_generate_or_approve(owner, demo_workspace_with_site):
     assert response.status_code == 403
 
 
+def test_bulk_generate_twice_in_a_row_is_refused_not_double_queued(owner, demo_workspace_with_site):
+    """Batch 2.1 hardening: bulk_generate previously had no idempotency
+    key at all, so a double-click or a retried request would silently
+    queue a second, fully independent bulk-generation job rather than
+    being refused."""
+    _workspace_id, site_id = demo_workspace_with_site
+    first = owner.post(f"/api/v1/sites/{site_id}/optimisation/bulk", json={"limit": 10})
+    assert first.status_code == 202, first.text
+    second = owner.post(f"/api/v1/sites/{site_id}/optimisation/bulk", json={"limit": 10})
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "generation_already_running"
+
+
 def test_invalid_scoring_weights_are_refused_via_api(owner, demo_workspace_with_site):
     _workspace_id, site_id = demo_workspace_with_site
     owner.put(

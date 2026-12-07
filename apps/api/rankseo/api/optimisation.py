@@ -135,6 +135,7 @@ def bulk_generate(payload: BulkGenerateRequest, context: SiteEditorDep, db: Sess
         job = enqueue(
             db, kind=JOB_METADATA_GENERATION, workspace_id=context.workspace_id, site_id=context.id,
             payload=payload.model_dump(), created_by_id=context.workspace.principal.user.id,
+            idempotency_key=f"metadata_generation:{context.id}",
         )
     except DuplicateJobError as exc:
         raise api_error(409, "generation_already_running", "A bulk generation job for this site is already queued or running.", hint=f"Existing job: {exc.existing.id}") from exc

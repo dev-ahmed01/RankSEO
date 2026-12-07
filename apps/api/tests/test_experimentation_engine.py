@@ -174,7 +174,10 @@ class TestEightScenarios:
         experiment = create_experiment(session, site=site, page=treatment, metadata_version=version, experiment_type="title", mode=MODE_CONTROLLED_GROUP, control_page_ids=[control.id])
         session.commit()
         # The control page itself receives a change during the observation window.
-        _seed_version(session, site, control, deployed_at=datetime(2026, 1, 5, tzinfo=timezone.utc), version_number=1)
+        # version_number is a site-wide monotonic counter (now a database
+        # unique constraint, not just an index), so the control page's own
+        # version must not reuse the treatment page's version_number=1.
+        _seed_version(session, site, control, deployed_at=datetime(2026, 1, 5, tzinfo=timezone.utc), version_number=2)
         session.commit()
 
         flags = detect_contamination(session, experiment=experiment, treatment_baseline=wm(50, 5000, 8.0), treatment_observation=wm(60, 5000, 8.0))
@@ -482,3 +485,49 @@ def test_cross_tenant_experiment_access_404s(owner, workspace_a, session):
     user_b.login()
     response = user_b.get(f"/api/v1/sites/{site_a['id']}/experiments")
     assert response.status_code == 404
+
+
+# =========================================================== scheduling hardening
+def test_sweep_experiments_cli_is_idempotent_within_the_same_day(session):
+    """Batch 2.1 hardening: an overlapping or re-fired cron invocation
+    (a slow previous run still finishing, an operator running the command
+    twice by hand) must queue at most one experiment_sweep job per site
+    per day, not one per invocation."""
+    import argparse
+
+    from rankseo.cli import cmd_sweep_experiments
+    from rankseo.jobs import JOB_QUEUED, JOB_RUNNING
+    from rankseo.models import JobRun
+
+    site = _seed_site(session)
+    page = _seed_page(session, site, "/rooms")
+    version = _seed_version(session, site, page, deployed_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    create_experiment(session, site=site, page=page, metadata_version=version, experiment_type="title")
+    session.commit()
+
+    args = argparse.Namespace(max_jobs=0, no_drain=True)
+    cmd_sweep_experiments(args)
+    cmd_sweep_experiments(args)  # a second, immediate invocation
+
+    jobs = list(
+        session.execute(select(JobRun).where(JobRun.site_id == site.id, JobRun.status.in_([JOB_QUEUED, JOB_RUNNING]))).scalars()
+    )
+    assert len(jobs) == 1, f"expected exactly one queued experiment_sweep job, found {len(jobs)}"
+
+
+def test_bulk_metadata_generation_job_also_has_an_idempotency_key(session):
+    """The same hardening applied to the Phase 4 bulk-generation job
+    (fixed via the API layer; this confirms the job-queue-level guarantee
+    it now relies on)."""
+    from rankseo.jobs import DuplicateJobError, enqueue
+    from rankseo.tasks import JOB_METADATA_GENERATION
+
+    site = _seed_site(session)
+    session.commit()
+    enqueue(session, kind=JOB_METADATA_GENERATION, workspace_id=site.workspace_id, site_id=site.id, payload={}, idempotency_key=f"metadata_generation:{site.id}")
+    session.commit()
+    try:
+        enqueue(session, kind=JOB_METADATA_GENERATION, workspace_id=site.workspace_id, site_id=site.id, payload={}, idempotency_key=f"metadata_generation:{site.id}")
+        raise AssertionError("expected DuplicateJobError")
+    except DuplicateJobError:
+        pass
