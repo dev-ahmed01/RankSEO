@@ -674,3 +674,405 @@ class HealthOut(BaseModel):
     migrations_applied: bool | None = None
     worker_queue: dict[str, int] | None = None
     checks: dict[str, Any] = Field(default_factory=dict)
+
+
+# ============================================================================
+# Batch 2 — Phase 4: adaptive SEO metadata engine
+# ============================================================================
+class PageProfileOut(BaseModel):
+    page_id: str
+    site_id: str
+    canonical_url: str | None
+    page_category: str
+    primary_intent: str | None
+    primary_intent_confidence: float | None
+    secondary_intents: list[str]
+    cluster_ids: list[str]
+    cluster_labels: list[str]
+    clicks_28d: int
+    impressions_28d: int
+    ctr_28d: float | None
+    avg_position_28d: float | None
+    business_relevance: float | None
+    business_name: str | None
+    business_category: str | None
+    served_locations: list[str]
+    excluded_locations: list[str]
+    served_services: list[str]
+    excluded_services: list[str]
+    brand_terms: list[str]
+    brand_constraints: str | None
+    verified_facts: dict[str, Any]
+    optimisation_status: str
+    previous_metadata_version_count: int
+    previous_outcomes: list[str]
+    is_eligible: bool
+    ineligibility_reasons: list[str]
+    evidence_through: datetime | None
+    evidence_sources: list[str]
+    computed_at: datetime
+
+
+class MetadataCandidateValidationOut(ApiModel):
+    id: str
+    rule_code: str
+    severity: str
+    passed: bool
+    message: str
+
+
+class MetadataCandidateOut(ApiModel):
+    id: str
+    page_id: str
+    opportunity_id: str | None
+    cluster_id: str | None
+    strategy: str
+    title: str
+    description: str
+    rationale: str
+    score: float | None
+    score_display: int | None
+    score_components: dict[str, Any]
+    confidence: str
+    hard_failures: list[str]
+    warnings: list[str]
+    status: str
+    rule_version: str
+    title_pixel_width_estimate: int | None
+    description_pixel_width_estimate: int | None
+    validations: list[MetadataCandidateValidationOut] = Field(default_factory=list)
+
+
+class OptimisationApprovalOut(ApiModel):
+    id: str
+    actor_user_id: str | None
+    action: str
+    previous_status: str
+    new_status: str
+    note: str | None
+    created_at: datetime
+
+
+class OptimisationRecommendationOut(ApiModel):
+    id: str
+    site_id: str
+    page_id: str
+    opportunity_id: str | None
+    cluster_id: str | None
+    selected_candidate_id: str | None
+    alternative_candidate_ids: list[str]
+    existing_title: str | None
+    existing_description: str | None
+    reason: str
+    business_relevance: float | None
+    expected_opportunity: dict[str, Any]
+    supporting_data: dict[str, Any]
+    quality_score: float | None
+    risk_assessment: dict[str, Any]
+    recommended_duration_days: int
+    status: str
+    status_note: str | None
+    status_changed_at: datetime | None
+    revalidated_at: datetime | None
+    revalidation_passed: bool | None
+    deployment_version_id: str | None
+    experiment_id: str | None
+    rule_version: str
+    scheduled_for: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    page_url: str | None = None
+    page_path: str | None = None
+
+
+class OptimisationRecommendationDetailOut(BaseModel):
+    recommendation: OptimisationRecommendationOut
+    selected_candidate: MetadataCandidateOut | None
+    alternative_candidates: list[MetadataCandidateOut]
+    approvals: list[OptimisationApprovalOut]
+    profile: PageProfileOut | None
+
+
+class GenerateRequest(BaseModel):
+    page_id: str | None = None
+    opportunity_id: str | None = None
+    force_new: bool = False
+
+
+class BulkGenerateRequest(BaseModel):
+    page_ids: list[str] | None = None
+    page_category: str | None = None
+    geo: str | None = None
+    cluster_id: str | None = None
+    missing_metadata: bool = False
+    duplicate_metadata: bool = False
+    high_priority: bool = False
+    min_score: float | None = None
+    declining_performance: bool = False
+    limit: int = Field(default=200, ge=1, le=5000)
+
+
+class UpdateRecommendationRequest(BaseModel):
+    status: Literal[
+        "under_review", "approved", "scheduled", "rejected", "cancelled", "measuring",
+        "retained", "rollback", "superseded",
+    ]
+    note: str | None = Field(default=None, max_length=2000)
+    scheduled_for: datetime | None = None
+    selected_candidate_id: str | None = None
+
+
+class BulkUpdateRecommendationRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    status: Literal["approved", "rejected", "cancelled"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class OptimisationSummaryOut(BaseModel):
+    by_status: dict[str, int]
+    needs_review: int
+    average_quality_score: float | None
+    recent_generation_jobs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class MetadataScoringSettingsOut(BaseModel):
+    rule_version: str
+    weights: dict[str, float]
+    documentation: str
+    notes: list[str]
+
+
+class UpdateMetadataScoringSettingsRequest(BaseModel):
+    weights: dict[str, float] | None = None
+
+
+# ===========================================================================
+# Batch 2 — Phase 5: embedded website optimisation connector
+# ===========================================================================
+class ConnectorInstallationOut(ApiModel):
+    id: str
+    site_id: str
+    framework: str
+    status: str
+    publishing_enabled: bool
+    signing_public_key: str
+    current_manifest_version: int
+    last_heartbeat_at: datetime | None
+    last_sync_at: datetime | None
+    emergency_freeze: bool
+    created_at: datetime
+
+
+class ConnectorInstallRequest(BaseModel):
+    framework: Literal["nextjs", "node_ssr", "custom_cms"] = "nextjs"
+
+
+class ConnectorCredentialOut(ApiModel):
+    id: str
+    label: str
+    scopes: list[str]
+    token_prefix: str
+    created_at: datetime
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+    expires_at: datetime | None
+
+
+class ConnectorCredentialCreateRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+    scopes: list[Literal["manifest_read", "heartbeat_write", "ack_write"]] = Field(min_length=1, max_length=3)
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class ConnectorCredentialCreatedOut(BaseModel):
+    credential: ConnectorCredentialOut
+    token: str  # shown exactly once; never retrievable again
+
+
+class PublishingPolicyOut(ApiModel):
+    mode: str
+    min_quality_score: float
+    min_evidence_confidence: str
+    approved_url_patterns: list[str]
+    excluded_url_patterns: list[str]
+    protected_path_patterns: list[str]
+    max_changes_per_period: int
+    period_days: int
+    min_interval_days_between_changes: int
+    experiment_eligible_only: bool
+    emergency_freeze: bool
+
+
+class UpdatePublishingPolicyRequest(BaseModel):
+    mode: Literal["monitor_only", "approval_required", "policy_based_automation"] | None = None
+    min_quality_score: float | None = Field(default=None, ge=0, le=100)
+    min_evidence_confidence: Literal["low", "medium", "high"] | None = None
+    approved_url_patterns: list[str] | None = None
+    excluded_url_patterns: list[str] | None = None
+    protected_path_patterns: list[str] | None = None
+    max_changes_per_period: int | None = Field(default=None, ge=1, le=10_000)
+    period_days: int | None = Field(default=None, ge=1, le=365)
+    min_interval_days_between_changes: int | None = Field(default=None, ge=0, le=365)
+    experiment_eligible_only: bool | None = None
+
+
+class MetadataVersionOut(ApiModel):
+    id: str
+    page_id: str
+    page_url: str
+    recommendation_id: str | None
+    version_number: int
+    previous_title: str | None
+    previous_description: str | None
+    published_title: str
+    published_description: str
+    approved_at: datetime | None
+    deployed_at: datetime | None
+    acknowledged_at: datetime | None
+    verified_at: datetime | None
+    state: str
+    is_rollback: bool
+    google_index_status: str
+    verification_result: dict[str, Any]
+
+
+class DeploymentEventOut(ApiModel):
+    id: str
+    event_type: str
+    version_number: int | None
+    detail: dict[str, Any]
+    created_at: datetime
+
+
+class DeploymentVerificationResultOut(ApiModel):
+    id: str
+    checked_at: datetime
+    http_status: int | None
+    observed_title: str | None
+    observed_description: str | None
+    title_matches: bool | None
+    description_matches: bool | None
+    canonical_unchanged: bool | None
+    robots_unchanged: bool | None
+    duplicate_or_conflicting: bool
+    passed: bool
+    issues: list[str]
+    error: str | None
+
+
+class PublishRequest(BaseModel):
+    recommendation_id: str
+
+
+class PublishResultOut(BaseModel):
+    metadata_version: MetadataVersionOut
+    manifest_version: int
+    policy_allowed: bool
+    policy_reasons: list[str]
+
+
+class RollbackRequest(BaseModel):
+    page_id: str
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class BulkRollbackRequest(BaseModel):
+    page_ids: list[str] = Field(min_length=1, max_length=500)
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class EmergencyFreezeRequest(BaseModel):
+    enabled: bool
+
+
+class ConnectorManifestOut(BaseModel):
+    """The exact, minimal contract served to the connector — never the usual
+    envelope, since the SDK verifies this payload byte-for-byte against the
+    signature and must not have to guess which wrapper fields are real."""
+
+    payload: dict[str, Any]
+    signature: str
+
+
+class ConnectorHeartbeatRequest(BaseModel):
+    applied_manifest_version: int | None = None
+    sdk_version: str | None = Field(default=None, max_length=40)
+
+
+class ConnectorAckRequest(BaseModel):
+    version_number: int
+    applied: bool
+    detail: dict[str, Any] | None = None
+
+
+# ===========================================================================
+# Batch 2 — Phase 6: experimentation and continuous learning
+# ===========================================================================
+class ExperimentGroupMemberOut(ApiModel):
+    page_id: str
+    role: str
+
+
+class ExperimentEvaluationOut(ApiModel):
+    id: str
+    decision: str
+    effect_size: float | None
+    z_score: float | None
+    confidence: str
+    contamination_flags: list[str]
+    evidence: dict[str, Any]
+    rule_version: str
+    proposed_action: str | None
+    action_status: str
+    action_note: str | None
+    action_applied_at: datetime | None
+    created_at: datetime
+
+
+class ExperimentOut(ApiModel):
+    id: str
+    site_id: str
+    page_id: str
+    page_url: str | None = None
+    recommendation_id: str | None
+    metadata_version_id: str | None
+    experiment_type: str
+    mode: str
+    status: str
+    baseline_start: date
+    baseline_end: date
+    observation_start: date
+    observation_end: date
+    observation_days: int
+    consecutive_non_improved_count: int
+    concluded_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    latest_evaluation: ExperimentEvaluationOut | None = None
+
+
+class CreateExperimentRequest(BaseModel):
+    page_id: str
+    metadata_version_id: str
+    experiment_type: Literal["title", "description", "combined", "keyword", "geo", "commercial_intent", "benefit_led"]
+    mode: Literal["controlled_group", "single_page_observational"] = "single_page_observational"
+    control_page_ids: list[str] = Field(default_factory=list, max_length=50)
+    observation_days: int = Field(default=28, ge=7, le=180)
+
+
+class EvaluateExperimentRequest(BaseModel):
+    auto_apply: bool | None = None
+
+
+class LearningRecordOut(ApiModel):
+    id: str
+    site_id: str
+    dimension_type: str
+    dimension_key: str
+    improved_count: int
+    declined_count: int
+    no_effect_count: int
+    compromised_count: int
+    preference_score: float
+    confidence: str
+    updated_at: datetime

@@ -654,3 +654,316 @@ export interface Health {
   worker_queue: Record<string, number> | null;
   checks: Record<string, unknown>;
 }
+
+/* ====================================================================== */
+/* Batch 2 — Phase 4: adaptive SEO metadata engine                         */
+/* ====================================================================== */
+
+export type RecommendationStatus =
+  | "detected"
+  | "candidate_generated"
+  | "validated"
+  | "under_review"
+  | "approved"
+  | "scheduled"
+  | "published"
+  | "measuring"
+  | "retained"
+  | "rollback"
+  | "rejected"
+  | "cancelled"
+  | "failed"
+  | "superseded";
+
+export interface PageProfile {
+  page_id: string;
+  site_id: string;
+  canonical_url: string | null;
+  page_category: string;
+  primary_intent: string | null;
+  primary_intent_confidence: number | null;
+  secondary_intents: string[];
+  cluster_ids: string[];
+  cluster_labels: string[];
+  clicks_28d: number;
+  impressions_28d: number;
+  ctr_28d: number | null;
+  avg_position_28d: number | null;
+  business_relevance: number | null;
+  business_name: string | null;
+  business_category: string | null;
+  served_locations: string[];
+  excluded_locations: string[];
+  served_services: string[];
+  excluded_services: string[];
+  brand_terms: string[];
+  brand_constraints: string | null;
+  verified_facts: Record<string, unknown>;
+  optimisation_status: string;
+  previous_metadata_version_count: number;
+  previous_outcomes: string[];
+  is_eligible: boolean;
+  ineligibility_reasons: string[];
+  evidence_through: string | null;
+  evidence_sources: string[];
+  computed_at: string;
+}
+
+export interface MetadataCandidateValidation {
+  id: string;
+  rule_code: string;
+  severity: "hard_failure" | "warning" | "info";
+  passed: boolean;
+  message: string;
+}
+
+export interface MetadataCandidate {
+  id: string;
+  page_id: string;
+  opportunity_id: string | null;
+  cluster_id: string | null;
+  strategy: string;
+  title: string;
+  description: string;
+  rationale: string;
+  score: number | null;
+  score_display: number | null;
+  score_components: ScoreBreakdown;
+  confidence: string;
+  hard_failures: string[];
+  warnings: string[];
+  status: string;
+  rule_version: string;
+  title_pixel_width_estimate: number | null;
+  description_pixel_width_estimate: number | null;
+  validations: MetadataCandidateValidation[];
+}
+
+export interface OptimisationApprovalEntry {
+  id: string;
+  actor_user_id: string | null;
+  action: string;
+  previous_status: string;
+  new_status: string;
+  note: string | null;
+  created_at: string;
+}
+
+export interface OptimisationRecommendation {
+  id: string;
+  site_id: string;
+  page_id: string;
+  opportunity_id: string | null;
+  cluster_id: string | null;
+  selected_candidate_id: string | null;
+  alternative_candidate_ids: string[];
+  existing_title: string | null;
+  existing_description: string | null;
+  reason: string;
+  business_relevance: number | null;
+  expected_opportunity: Record<string, unknown>;
+  supporting_data: Record<string, unknown>;
+  quality_score: number | null;
+  risk_assessment: { level?: string; factors?: string[] };
+  recommended_duration_days: number;
+  status: RecommendationStatus;
+  status_note: string | null;
+  status_changed_at: string | null;
+  revalidated_at: string | null;
+  revalidation_passed: boolean | null;
+  deployment_version_id: string | null;
+  experiment_id: string | null;
+  rule_version: string;
+  scheduled_for: string | null;
+  created_at: string;
+  updated_at: string;
+  page_url: string | null;
+  page_path: string | null;
+}
+
+export interface OptimisationRecommendationDetail {
+  recommendation: OptimisationRecommendation;
+  selected_candidate: MetadataCandidate | null;
+  alternative_candidates: MetadataCandidate[];
+  approvals: OptimisationApprovalEntry[];
+  profile: PageProfile | null;
+}
+
+export interface OptimisationSummary {
+  by_status: Record<string, number>;
+  needs_review: number;
+  average_quality_score: number | null;
+  recent_generation_jobs: Record<string, unknown>[];
+}
+
+export interface MetadataScoringSettings {
+  rule_version: string;
+  weights: Record<string, number>;
+  documentation: string;
+  notes: string[];
+}
+
+// ===========================================================================
+// Batch 2 — Phase 5: embedded website optimisation connector
+// ===========================================================================
+export type PublishingPolicyMode = "monitor_only" | "approval_required" | "policy_based_automation";
+
+export interface ConnectorInstallation {
+  id: string;
+  site_id: string;
+  framework: string;
+  status: string;
+  publishing_enabled: boolean;
+  signing_public_key: string;
+  current_manifest_version: number;
+  last_heartbeat_at: string | null;
+  last_sync_at: string | null;
+  emergency_freeze: boolean;
+  created_at: string;
+}
+
+export interface ConnectorCredential {
+  id: string;
+  label: string;
+  scopes: string[];
+  token_prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  expires_at: string | null;
+}
+
+export interface ConnectorCredentialCreated {
+  credential: ConnectorCredential;
+  token: string;
+}
+
+export interface PublishingPolicy {
+  mode: PublishingPolicyMode;
+  min_quality_score: number;
+  min_evidence_confidence: "low" | "medium" | "high";
+  approved_url_patterns: string[];
+  excluded_url_patterns: string[];
+  protected_path_patterns: string[];
+  max_changes_per_period: number;
+  period_days: number;
+  min_interval_days_between_changes: number;
+  experiment_eligible_only: boolean;
+  emergency_freeze: boolean;
+}
+
+export interface MetadataVersion {
+  id: string;
+  page_id: string;
+  page_url: string;
+  recommendation_id: string | null;
+  version_number: number;
+  previous_title: string | null;
+  previous_description: string | null;
+  published_title: string;
+  published_description: string;
+  approved_at: string | null;
+  deployed_at: string | null;
+  acknowledged_at: string | null;
+  verified_at: string | null;
+  state: string;
+  is_rollback: boolean;
+  google_index_status: string;
+  verification_result: Record<string, unknown>;
+}
+
+export interface DeploymentEvent {
+  id: string;
+  event_type: string;
+  version_number: number | null;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface DeploymentVerificationResult {
+  id: string;
+  checked_at: string;
+  http_status: number | null;
+  observed_title: string | null;
+  observed_description: string | null;
+  title_matches: boolean | null;
+  description_matches: boolean | null;
+  canonical_unchanged: boolean | null;
+  robots_unchanged: boolean | null;
+  duplicate_or_conflicting: boolean;
+  passed: boolean;
+  issues: string[];
+  error: string | null;
+}
+
+export interface PublishResult {
+  metadata_version: MetadataVersion;
+  manifest_version: number;
+  policy_allowed: boolean;
+  policy_reasons: string[];
+}
+
+// ===========================================================================
+// Batch 2 — Phase 6: experimentation and continuous learning
+// ===========================================================================
+export type ExperimentDecision =
+  | "improved"
+  | "declined"
+  | "no_meaningful_difference"
+  | "insufficient_evidence"
+  | "experiment_compromised"
+  | "continue_monitoring";
+
+export type ExperimentStatus = "measuring" | "evaluated" | "concluded" | "compromised" | "cancelled";
+
+export interface ExperimentEvaluation {
+  id: string;
+  decision: ExperimentDecision;
+  effect_size: number | null;
+  z_score: number | null;
+  confidence: string;
+  contamination_flags: string[];
+  evidence: Record<string, unknown>;
+  rule_version: string;
+  proposed_action: string | null;
+  action_status: "pending" | "applied" | "dismissed";
+  action_note: string | null;
+  action_applied_at: string | null;
+  created_at: string;
+}
+
+export interface Experiment {
+  id: string;
+  site_id: string;
+  page_id: string;
+  page_url: string | null;
+  recommendation_id: string | null;
+  metadata_version_id: string | null;
+  experiment_type: string;
+  mode: "controlled_group" | "single_page_observational";
+  status: ExperimentStatus;
+  baseline_start: string;
+  baseline_end: string;
+  observation_start: string;
+  observation_end: string;
+  observation_days: number;
+  consecutive_non_improved_count: number;
+  concluded_at: string | null;
+  created_at: string;
+  updated_at: string;
+  latest_evaluation: ExperimentEvaluation | null;
+}
+
+export interface LearningRecord {
+  id: string;
+  site_id: string;
+  dimension_type: "strategy" | "page_category";
+  dimension_key: string;
+  improved_count: number;
+  declined_count: number;
+  no_effect_count: number;
+  compromised_count: number;
+  preference_score: number;
+  confidence: string;
+  updated_at: string;
+}

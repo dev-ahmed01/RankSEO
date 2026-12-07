@@ -72,3 +72,48 @@ https://developers.google.com/search/docs/crawling-indexing
 https://developers.google.com/search/docs/crawling-indexing/ask-google-to-recrawl
 
 Start implementation now. Do not stop after a plan or ask for routine architecture confirmation.
+
+## Batch 2 completion record (Phases 4-6)
+
+Added after Batch 2 was implemented, as a permanent record alongside the
+original brief above — nothing above this section was changed or removed.
+
+Branch `feat/batch-2-phases-4-6` (from `feat/batch-1-phases-1-3`, PR #1,
+unmerged), three commits (`5b7ad69` Phase 4, `da19377` Phase 5, `5300c3c`
+Phase 6). Full detail: `docs/BATCH_2_IMPLEMENTATION.md` (overview),
+`docs/METADATA_ENGINE.md`, `docs/CONNECTOR_SDK.md`,
+`docs/PUBLISHING_SECURITY.md`, `docs/EXPERIMENTATION_ENGINE.md`,
+`docs/LEARNING_ENGINE.md`, `docs/BUILD_STATUS.md`, `docs/HANDOFF.md`.
+
+Decisions worth recording here specifically, because they shape how any
+future batch should extend this code:
+
+- **Phase 4 and Phase 3 scoring are deliberately separate
+  implementations** (`intelligence/scoring.py` vs
+  `optimisation/scoring.py`) of the same renormalise-don't-zero pattern,
+  not a shared module — the two domains have different hard-exclusion
+  semantics (a rejected metadata candidate is never surfaced at all; an
+  excluded opportunity is still stored, visibly, at score 0).
+- **Phase 5 is a strict pull model.** RankSEO signs a manifest; the
+  connector fetches, verifies, and applies it on its own schedule. No code
+  path anywhere in `rankseo/publish/` sends a request that writes to a
+  customer's server. The connector SDK (`packages/connector-sdk`) is a
+  real, separately-testable npm package, not a stub.
+- **"Automation" means exactly one thing everywhere.** Both Phase 5's
+  deployment policy and Phase 6's adaptive actions gate automatic
+  execution behind the identical double opt-in
+  (`PublishingPolicy.mode == policy_based_automation` **and**
+  `ConnectorInstallation.publishing_enabled`) — there is no second,
+  looser definition of "automated" anywhere in this codebase.
+- **The learning engine (Phase 6) is deliberately not wired into the
+  Phase 4 generator yet.** The accessor exists and is tested
+  (`experiments/learning.py::get_preference`); connecting it to the
+  generator's strategy ordering was judged a real risk to already-tested,
+  committed Phase 4 logic under this batch's time budget, not something
+  the brief required this batch. Flagged as the first thing to pick up in
+  Batch 3.
+- **619 backend tests pass** (491 inherited from Batch 1 + 128 new),
+  alongside 16 connector-SDK tests and 22 web-frontend tests, 0 Alembic
+  migration drift across three new migrations, ruff/tsc clean, 0 npm audit
+  vulnerabilities. See `docs/BUILD_STATUS.md` for the exact command output
+  this was verified against.

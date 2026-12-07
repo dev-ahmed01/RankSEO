@@ -901,3 +901,728 @@ class ExcludedQueryLog(Base):
     reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     matched_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# ===========================================================================
+# Batch 2 — Phase 4: adaptive SEO metadata engine
+#
+# Reuses Phase 2/3 data as evidence (Page, PageSnapshot, QueryCluster,
+# SearchPageQueryDaily, BusinessProfile, Opportunity) rather than duplicating
+# ingestion. See rankseo/optimisation/ for the logic; docs/METADATA_ENGINE.md
+# for the full design.
+# ===========================================================================
+
+RECOMMENDATION_DETECTED = "detected"
+RECOMMENDATION_CANDIDATE_GENERATED = "candidate_generated"
+RECOMMENDATION_VALIDATED = "validated"
+RECOMMENDATION_UNDER_REVIEW = "under_review"
+RECOMMENDATION_APPROVED = "approved"
+RECOMMENDATION_SCHEDULED = "scheduled"
+RECOMMENDATION_PUBLISHED = "published"
+RECOMMENDATION_MEASURING = "measuring"
+RECOMMENDATION_RETAINED = "retained"
+RECOMMENDATION_ROLLBACK = "rollback"
+RECOMMENDATION_REJECTED = "rejected"
+RECOMMENDATION_CANCELLED = "cancelled"
+RECOMMENDATION_FAILED = "failed"
+RECOMMENDATION_SUPERSEDED = "superseded"
+RECOMMENDATION_STATES = (
+    RECOMMENDATION_DETECTED, RECOMMENDATION_CANDIDATE_GENERATED, RECOMMENDATION_VALIDATED,
+    RECOMMENDATION_UNDER_REVIEW, RECOMMENDATION_APPROVED, RECOMMENDATION_SCHEDULED,
+    RECOMMENDATION_PUBLISHED, RECOMMENDATION_MEASURING, RECOMMENDATION_RETAINED,
+    RECOMMENDATION_ROLLBACK, RECOMMENDATION_REJECTED, RECOMMENDATION_CANCELLED,
+    RECOMMENDATION_FAILED, RECOMMENDATION_SUPERSEDED,
+)
+# States a recommendation can still move out of; everything else is terminal.
+RECOMMENDATION_NON_TERMINAL = (
+    RECOMMENDATION_DETECTED, RECOMMENDATION_CANDIDATE_GENERATED, RECOMMENDATION_VALIDATED,
+    RECOMMENDATION_UNDER_REVIEW, RECOMMENDATION_APPROVED, RECOMMENDATION_SCHEDULED,
+    RECOMMENDATION_PUBLISHED, RECOMMENDATION_MEASURING,
+)
+
+CANDIDATE_GENERATED = "generated"
+CANDIDATE_REJECTED = "rejected"
+CANDIDATE_SUPERSEDED = "superseded"
+CANDIDATE_SELECTED = "selected"
+CANDIDATE_STATUSES = (CANDIDATE_GENERATED, CANDIDATE_REJECTED, CANDIDATE_SUPERSEDED, CANDIDATE_SELECTED)
+
+
+class PageIntelligenceProfile(Base, TimestampMixin):
+    """Cached, computed snapshot — a read-through cache over Phase 2/3 data,
+    never an independent source of truth. Rebuilt entirely from Page,
+    PageSnapshot, QueryCluster, SearchPageQueryDaily and BusinessProfile by
+    ``optimisation/profile.py::build_profile``. ``evidence_through`` records
+    the freshest underlying timestamp so staleness is visible rather than
+    silently assumed current.
+    """
+
+    __tablename__ = "page_intelligence_profiles"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_page_intelligence_profiles_page_id_workspace_id",
+        ),
+        UniqueConstraint("page_id", name="uq_page_intelligence_profiles_page_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    canonical_url: Mapped[str | None] = mapped_column(String(2048))
+    page_category: Mapped[str] = mapped_column(String(40), default="other", nullable=False)
+    primary_intent: Mapped[str | None] = mapped_column(String(20))
+    primary_intent_confidence: Mapped[float | None] = mapped_column(Float)
+    secondary_intents: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    cluster_ids: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    cluster_labels: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    clicks_28d: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    impressions_28d: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ctr_28d: Mapped[float | None] = mapped_column(Float)
+    avg_position_28d: Mapped[float | None] = mapped_column(Float)
+    business_relevance: Mapped[float | None] = mapped_column(Float)
+    business_name: Mapped[str | None] = mapped_column(String(200))
+    business_category: Mapped[str | None] = mapped_column(String(120))
+    served_locations: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    excluded_locations: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    served_services: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    excluded_services: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    brand_terms: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    brand_constraints: Mapped[str | None] = mapped_column(Text)
+    verified_facts: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    optimisation_status: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
+    previous_metadata_version_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    previous_outcomes: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    is_eligible: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    ineligibility_reasons: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    evidence_through: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    evidence_sources: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    computed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class MetadataScoringVersion(Base, TimestampMixin):
+    """Versioned registry of global metadata-quality scoring rulesets.
+
+    Mirrors how Phase 3 scoring is versioned (``Settings.scoring_rule_version``
+    plus per-site overrides in ``business_profiles.scoring_settings``): this
+    table is the changelog of global rulesets, while a site's live overrides
+    live in ``business_profiles.scoring_settings['metadata_weights'/'metadata_thresholds']``.
+    """
+
+    __tablename__ = "metadata_scoring_versions"
+    __table_args__ = (UniqueConstraint("rule_version", name="uq_metadata_scoring_versions_rule_version"),)
+
+    id: Mapped[str] = pk_column()
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    weights: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    thresholds: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class MetadataCandidate(Base, TimestampMixin):
+    """One generated title/description variation for one page."""
+
+    __tablename__ = "metadata_candidates"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_metadata_candidates_page_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_metadata_candidates_id_workspace_id"),
+        Index("ix_metadata_candidates_site_id_page_id", "site_id", "page_id"),
+        Index("ix_metadata_candidates_site_id_status", "site_id", "status"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    opportunity_id: Mapped[str | None] = mapped_column(String(32))
+    cluster_id: Mapped[str | None] = mapped_column(String(32))
+    generation_job_id: Mapped[str | None] = mapped_column(String(32))
+    strategy: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str] = mapped_column(String(600), nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    score: Mapped[float | None] = mapped_column(Float)
+    score_display: Mapped[int | None] = mapped_column(Integer)
+    score_components: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    hard_failures: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    warnings: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=CANDIDATE_GENERATED, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    content_fingerprint: Mapped[str] = mapped_column(String(40), nullable=False)
+    title_pixel_width_estimate: Mapped[int | None] = mapped_column(Integer)
+    description_pixel_width_estimate: Mapped[int | None] = mapped_column(Integer)
+
+
+class MetadataCandidateValidation(Base):
+    """One validation-rule outcome for one candidate. Explains the score and
+    the hard-failure list field-by-field, for the editor's warning list."""
+
+    __tablename__ = "metadata_candidate_validations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["candidate_id", "workspace_id"], ["metadata_candidates.id", "metadata_candidates.workspace_id"],
+            ondelete="CASCADE", name="fk_metadata_candidate_validations_candidate_id_workspace_id",
+        ),
+        Index("ix_metadata_candidate_validations_candidate_id", "candidate_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    candidate_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    rule_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False)  # hard_failure | warning | info
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class OptimisationRecommendation(Base, TimestampMixin):
+    """The reviewable unit: an accepted Phase 3 opportunity transformed into
+    an actionable metadata change, carrying the full Detected -> ... ->
+    Retained/Rollback lifecycle. Dedupe (one active recommendation per page)
+    is enforced at the application layer, not a DB constraint — see
+    docs/METADATA_ENGINE.md for why a portable partial-unique-index was not
+    used."""
+
+    __tablename__ = "optimisation_recommendations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_optimisation_recommendations_page_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_optimisation_recommendations_id_workspace_id"),
+        Index("ix_optimisation_recommendations_site_id_status", "site_id", "status"),
+        Index("ix_optimisation_recommendations_site_id_page_id", "site_id", "page_id"),
+        CheckConstraint(
+            "status in ('detected','candidate_generated','validated','under_review','approved',"
+            "'scheduled','published','measuring','retained','rollback','rejected','cancelled',"
+            "'failed','superseded')",
+            name="status_valid",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    opportunity_id: Mapped[str | None] = mapped_column(String(32))
+    cluster_id: Mapped[str | None] = mapped_column(String(32))
+    selected_candidate_id: Mapped[str | None] = mapped_column(String(32))
+    alternative_candidate_ids: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    existing_title: Mapped[str | None] = mapped_column(String(300))
+    existing_description: Mapped[str | None] = mapped_column(String(600))
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    business_relevance: Mapped[float | None] = mapped_column(Float)
+    expected_opportunity: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    supporting_data: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    quality_score: Mapped[float | None] = mapped_column(Float)
+    risk_assessment: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    recommended_duration_days: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=RECOMMENDATION_DETECTED, nullable=False)
+    status_note: Mapped[str | None] = mapped_column(Text)
+    status_changed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    status_changed_by_id: Mapped[str | None] = mapped_column(String(32))
+    revalidated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revalidation_passed: Mapped[bool | None] = mapped_column(Boolean)
+    deployment_version_id: Mapped[str | None] = mapped_column(String(32))
+    experiment_id: Mapped[str | None] = mapped_column(String(32))
+    rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    generation_job_id: Mapped[str | None] = mapped_column(String(32))
+    scheduled_for: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class OptimisationApproval(Base):
+    """Structured, per-recommendation state-transition history — the data the
+    Approval Queue reads. Distinct from the workspace-wide ``audit_events``,
+    which also records this action but is not convenient to query per
+    recommendation only."""
+
+    __tablename__ = "optimisation_approvals"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["recommendation_id", "workspace_id"],
+            ["optimisation_recommendations.id", "optimisation_recommendations.workspace_id"],
+            ondelete="CASCADE", name="fk_optimisation_approvals_recommendation_id_workspace_id",
+        ),
+        Index("ix_optimisation_approvals_recommendation_id", "recommendation_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    recommendation_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(String(32))
+    action: Mapped[str] = mapped_column(String(30), nullable=False)
+    previous_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    new_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+# ===========================================================================
+# Batch 2 — Phase 5: embedded website optimisation connector
+#
+# Read-only for Batch 1/2: nothing in this phase writes to a customer's
+# website. The connector *pulls* a signed manifest; RankSEO never pushes code
+# or markup to a customer server. See docs/PUBLISHING_SECURITY.md.
+# ===========================================================================
+
+CONNECTOR_FRAMEWORK_NEXTJS = "nextjs"
+CONNECTOR_FRAMEWORK_NODE_SSR = "node_ssr"
+CONNECTOR_FRAMEWORK_CUSTOM_CMS = "custom_cms"
+CONNECTOR_FRAMEWORKS = (CONNECTOR_FRAMEWORK_NEXTJS, CONNECTOR_FRAMEWORK_NODE_SSR, CONNECTOR_FRAMEWORK_CUSTOM_CMS)
+
+CONNECTOR_STATUS_PENDING = "pending"
+CONNECTOR_STATUS_CONNECTED = "connected"
+CONNECTOR_STATUS_ERROR = "error"
+CONNECTOR_STATUS_DISABLED = "disabled"
+
+# Three scoped credential capabilities, exactly separated per the build
+# contract ("Separate read permissions, heartbeat permissions and publishing
+# permissions"). The connector never publishes anything itself — it pulls a
+# manifest (manifest_read) and acknowledges having applied one
+# (ack_write) — so "publishing permission" here means "may acknowledge a
+# deployment", the narrowest write a connector ever performs. The actual
+# decision to publish is RankSEO's own policy engine, never the connector.
+CREDENTIAL_SCOPE_MANIFEST_READ = "manifest_read"
+CREDENTIAL_SCOPE_HEARTBEAT_WRITE = "heartbeat_write"
+CREDENTIAL_SCOPE_ACK_WRITE = "ack_write"
+CREDENTIAL_SCOPES = (CREDENTIAL_SCOPE_MANIFEST_READ, CREDENTIAL_SCOPE_HEARTBEAT_WRITE, CREDENTIAL_SCOPE_ACK_WRITE)
+
+POLICY_MONITOR_ONLY = "monitor_only"
+POLICY_APPROVAL_REQUIRED = "approval_required"
+POLICY_AUTOMATED = "policy_based_automation"
+POLICY_MODES = (POLICY_MONITOR_ONLY, POLICY_APPROVAL_REQUIRED, POLICY_AUTOMATED)
+
+VERSION_PENDING = "pending"
+VERSION_PUBLISHED = "published"
+VERSION_ACKNOWLEDGED = "acknowledged"
+VERSION_VERIFIED = "verified"
+VERSION_ROLLED_BACK = "rolled_back"
+VERSION_FAILED = "failed"
+VERSION_STATES = (
+    VERSION_PENDING, VERSION_PUBLISHED, VERSION_ACKNOWLEDGED, VERSION_VERIFIED,
+    VERSION_ROLLED_BACK, VERSION_FAILED,
+)
+
+DEFAULT_PROTECTED_PATH_PATTERNS = (
+    "/legal*", "/privacy*", "/terms*", "/checkout*", "/payment*", "/billing*",
+    "/login*", "/signin*", "/signup*", "/register*", "/account*", "/admin*", "/api/*",
+)
+
+
+class ConnectorInstallation(Base, TimestampMixin):
+    """One per verified site. Holds the Ed25519 keypair used to sign every
+    manifest for that site; the private key is Fernet-encrypted at rest and
+    never leaves the server (see ``publish/signing.py``)."""
+
+    __tablename__ = "connector_installations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_connector_installations_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", name="uq_connector_installations_site_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    framework: Mapped[str] = mapped_column(String(20), default=CONNECTOR_FRAMEWORK_NEXTJS, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=CONNECTOR_STATUS_PENDING, nullable=False)
+    publishing_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    signing_public_key: Mapped[str] = mapped_column(Text, nullable=False)
+    signing_private_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    signing_key_created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    signing_key_rotated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    current_manifest_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_heartbeat_payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    last_sync_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    emergency_freeze: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    installed_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class ConnectorCredential(Base, TimestampMixin):
+    """A scoped bearer credential. Only ``token_hash`` is stored — the raw
+    token is shown exactly once, at creation, exactly like a session token."""
+
+    __tablename__ = "connector_credentials"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_connector_credentials_site_id_workspace_id",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class PublishingPolicy(Base, TimestampMixin):
+    """One per site. ``mode`` defaults to monitor-only for every new site —
+    automation is never the default and must be explicitly enabled."""
+
+    __tablename__ = "publishing_policies"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_publishing_policies_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", name="uq_publishing_policies_site_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    mode: Mapped[str] = mapped_column(String(30), default=POLICY_MONITOR_ONLY, nullable=False)
+    min_quality_score: Mapped[float] = mapped_column(Float, default=75.0, nullable=False)
+    min_evidence_confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    approved_url_patterns: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    excluded_url_patterns: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    protected_path_patterns: Mapped[list[str]] = mapped_column(
+        default=lambda: list(DEFAULT_PROTECTED_PATH_PATTERNS), nullable=False
+    )
+    max_changes_per_period: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    period_days: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    min_interval_days_between_changes: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    experiment_eligible_only: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    emergency_freeze: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class DeploymentManifest(Base):
+    """The exact signed artifact served to the connector. ``payload`` is
+    stored for audit/replay purposes; the canonical bytes that were actually
+    signed are re-derived deterministically from it (see
+    ``publish/manifests.py::canonical_bytes``), never stored separately, so
+    there is only one way to reconstruct what was signed."""
+
+    __tablename__ = "deployment_manifests"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_deployment_manifests_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "version_number", name="uq_deployment_manifests_site_version"),
+        # Batch 2.1: a database-level backstop for duplicate publish/rollback
+        # requests, independent of the application-level row lock in
+        # publish/deployment.py — even if two requests somehow reached the
+        # insert concurrently, only one can ever hold this key.
+        UniqueConstraint("idempotency_key", name="uq_deployment_manifests_idempotency_key"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    signature: Mapped[str] = mapped_column(Text, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class MetadataVersion(Base, TimestampMixin):
+    """Per-page version history: exactly what was published, when, and its
+    current verification state. ``version_number`` matches the
+    ``DeploymentManifest.version_number`` that carried it."""
+
+    __tablename__ = "metadata_versions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_metadata_versions_page_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_metadata_versions_id_workspace_id"),
+        Index("ix_metadata_versions_site_id_page_id", "site_id", "page_id"),
+        # Batch 2.1: was a plain (non-unique) index; a unique constraint is
+        # the database-level backstop against two concurrent publishes ever
+        # allocating the same version number for a site, on top of the
+        # application-level row lock that should prevent it from happening
+        # in the first place.
+        UniqueConstraint("site_id", "version_number", name="uq_metadata_versions_site_version"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    page_url_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    recommendation_id: Mapped[str | None] = mapped_column(String(32))
+    candidate_id: Mapped[str | None] = mapped_column(String(32))
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_title: Mapped[str | None] = mapped_column(String(300))
+    previous_description: Mapped[str | None] = mapped_column(String(600))
+    published_title: Mapped[str] = mapped_column(String(300), nullable=False)
+    published_description: Mapped[str] = mapped_column(String(600), nullable=False)
+    approved_by_id: Mapped[str | None] = mapped_column(String(32))
+    approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    deployed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    state: Mapped[str] = mapped_column(String(20), default=VERSION_PENDING, nullable=False)
+    experiment_id: Mapped[str | None] = mapped_column(String(32))
+    verification_result: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    rolled_back_from_id: Mapped[str | None] = mapped_column(String(32))
+    is_rollback: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    google_index_status: Mapped[str] = mapped_column(String(20), default="unknown", nullable=False)
+
+
+class DeploymentEvent(Base):
+    """Append-only connector operational log — manifest fetches, heartbeats,
+    acknowledgements, errors — kept separate from the workspace-wide
+    ``audit_events`` because it is higher-volume and purely per-site."""
+
+    __tablename__ = "deployment_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_deployment_events_site_id_workspace_id",
+        ),
+        Index("ix_deployment_events_site_id_created_at", "site_id", "created_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    credential_id: Mapped[str | None] = mapped_column(String(32))
+    version_number: Mapped[int | None] = mapped_column(Integer)
+    detail: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class DeploymentVerificationResult(Base):
+    """Results of RankSEO's own crawl-based check that a published manifest
+    actually took effect in the customer's server-rendered HTML — via the
+    same SSRF-hardened ``safe_fetch`` the crawler uses, no separate path."""
+
+    __tablename__ = "deployment_verification_results"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["metadata_version_id", "workspace_id"],
+            ["metadata_versions.id", "metadata_versions.workspace_id"], ondelete="CASCADE",
+            name="fk_deployment_verification_results_version_id_workspace_id",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    metadata_version_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    observed_title: Mapped[str | None] = mapped_column(String(300))
+    observed_description: Mapped[str | None] = mapped_column(String(600))
+    title_matches: Mapped[bool | None] = mapped_column(Boolean)
+    description_matches: Mapped[bool | None] = mapped_column(Boolean)
+    canonical_unchanged: Mapped[bool | None] = mapped_column(Boolean)
+    robots_unchanged: Mapped[bool | None] = mapped_column(Boolean)
+    duplicate_or_conflicting: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    passed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    issues: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+# ===========================================================================
+# Batch 2 — Phase 6: experimentation and continuous learning
+#
+# No external statistics package: every test in this module is a plain
+# two-proportion z-test implemented in rankseo/experiments/statistics.py.
+# No experiment here ever claims a synthetic/simulated result as proof of a
+# real-world ranking outcome — see docs/EXPERIMENTATION_ENGINE.md.
+# ===========================================================================
+EXPERIMENT_TYPE_TITLE = "title"
+EXPERIMENT_TYPE_DESCRIPTION = "description"
+EXPERIMENT_TYPE_COMBINED = "combined"
+EXPERIMENT_TYPE_KEYWORD = "keyword"
+EXPERIMENT_TYPE_GEO = "geo"
+EXPERIMENT_TYPE_COMMERCIAL_INTENT = "commercial_intent"
+EXPERIMENT_TYPE_BENEFIT_LED = "benefit_led"
+EXPERIMENT_TYPES = (
+    EXPERIMENT_TYPE_TITLE, EXPERIMENT_TYPE_DESCRIPTION, EXPERIMENT_TYPE_COMBINED, EXPERIMENT_TYPE_KEYWORD,
+    EXPERIMENT_TYPE_GEO, EXPERIMENT_TYPE_COMMERCIAL_INTENT, EXPERIMENT_TYPE_BENEFIT_LED,
+)
+
+MODE_CONTROLLED_GROUP = "controlled_group"
+MODE_SINGLE_PAGE_OBSERVATIONAL = "single_page_observational"
+EXPERIMENT_MODES = (MODE_CONTROLLED_GROUP, MODE_SINGLE_PAGE_OBSERVATIONAL)
+
+EXPERIMENT_STATUS_MEASURING = "measuring"
+EXPERIMENT_STATUS_EVALUATED = "evaluated"
+EXPERIMENT_STATUS_CONCLUDED = "concluded"
+EXPERIMENT_STATUS_COMPROMISED = "compromised"
+EXPERIMENT_STATUS_CANCELLED = "cancelled"
+EXPERIMENT_STATUSES = (
+    EXPERIMENT_STATUS_MEASURING, EXPERIMENT_STATUS_EVALUATED, EXPERIMENT_STATUS_CONCLUDED,
+    EXPERIMENT_STATUS_COMPROMISED, EXPERIMENT_STATUS_CANCELLED,
+)
+
+GROUP_ROLE_TREATMENT = "treatment"
+GROUP_ROLE_CONTROL = "control"
+
+DECISION_IMPROVED = "improved"
+DECISION_DECLINED = "declined"
+DECISION_NO_MEANINGFUL_DIFFERENCE = "no_meaningful_difference"
+DECISION_INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+DECISION_EXPERIMENT_COMPROMISED = "experiment_compromised"
+DECISION_CONTINUE_MONITORING = "continue_monitoring"
+DECISIONS = (
+    DECISION_IMPROVED, DECISION_DECLINED, DECISION_NO_MEANINGFUL_DIFFERENCE, DECISION_INSUFFICIENT_EVIDENCE,
+    DECISION_EXPERIMENT_COMPROMISED, DECISION_CONTINUE_MONITORING,
+)
+# Decisions substantial enough to feed the learning engine. InsufficientEvidence
+# and ContinueMonitoring are deliberately excluded: "update preferences only
+# from sufficiently supported outcomes."
+LEARNING_ELIGIBLE_DECISIONS = (
+    DECISION_IMPROVED, DECISION_DECLINED, DECISION_NO_MEANINGFUL_DIFFERENCE, DECISION_EXPERIMENT_COMPROMISED,
+)
+
+ACTION_RETAIN = "retain"
+ACTION_RESTORE = "restore"
+ACTION_EXTEND = "extend"
+ACTION_REGENERATE = "regenerate"
+ACTION_INVESTIGATE = "investigate"
+ACTION_PAUSE = "pause"
+ACTIONS = (ACTION_RETAIN, ACTION_RESTORE, ACTION_EXTEND, ACTION_REGENERATE, ACTION_INVESTIGATE, ACTION_PAUSE)
+
+ACTION_STATUS_PENDING = "pending"
+ACTION_STATUS_APPLIED = "applied"
+ACTION_STATUS_DISMISSED = "dismissed"
+
+LEARNING_DIMENSION_STRATEGY = "strategy"
+LEARNING_DIMENSION_PAGE_CATEGORY = "page_category"
+
+
+class Experiment(Base, TimestampMixin):
+    """One measured change to one page: either observed alone
+    (single_page_observational) or alongside a matched, untouched control
+    group (controlled_group) to net out a site-wide or seasonal trend that
+    would otherwise be mistaken for the change's own effect."""
+
+    __tablename__ = "experiments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["page_id", "workspace_id"], ["pages.id", "pages.workspace_id"], ondelete="CASCADE",
+            name="fk_experiments_page_id_workspace_id",
+        ),
+        UniqueConstraint("id", "workspace_id", name="uq_experiments_id_workspace_id"),
+        Index("ix_experiments_site_id_status", "site_id", "status"),
+        Index("ix_experiments_site_id_page_id", "site_id", "page_id"),
+        CheckConstraint("experiment_type in " + str(EXPERIMENT_TYPES), name="experiment_type_valid"),
+        CheckConstraint("mode in " + str(EXPERIMENT_MODES), name="experiment_mode_valid"),
+        CheckConstraint("status in " + str(EXPERIMENT_STATUSES), name="experiment_status_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    recommendation_id: Mapped[str | None] = mapped_column(String(32))
+    metadata_version_id: Mapped[str | None] = mapped_column(String(32))
+    experiment_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    mode: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default=EXPERIMENT_STATUS_MEASURING, nullable=False)
+    baseline_start: Mapped[date] = mapped_column(Date, nullable=False)
+    baseline_end: Mapped[date] = mapped_column(Date, nullable=False)
+    observation_start: Mapped[date] = mapped_column(Date, nullable=False)
+    observation_end: Mapped[date] = mapped_column(Date, nullable=False)
+    observation_days: Mapped[int] = mapped_column(Integer, default=28, nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+    concluded_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    consecutive_non_improved_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class ExperimentGroupMember(Base):
+    """A page's role (treatment or control) in a controlled_group
+    experiment. Control pages must never themselves change during the
+    observation window — see contamination.py."""
+
+    __tablename__ = "experiment_group_members"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["experiment_id", "workspace_id"], ["experiments.id", "experiments.workspace_id"], ondelete="CASCADE",
+            name="fk_experiment_group_members_experiment_id_workspace_id",
+        ),
+        UniqueConstraint("experiment_id", "page_id", name="uq_experiment_group_members_experiment_page"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    experiment_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+
+
+class ExperimentEvaluation(Base):
+    """One run of the statistical decision engine for one experiment.
+    Re-run on new data or a manual trigger; every run is kept (never
+    overwritten) so the decision history is auditable."""
+
+    __tablename__ = "experiment_evaluations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["experiment_id", "workspace_id"], ["experiments.id", "experiments.workspace_id"], ondelete="CASCADE",
+            name="fk_experiment_evaluations_experiment_id_workspace_id",
+        ),
+        Index("ix_experiment_evaluations_experiment_id", "experiment_id"),
+        CheckConstraint("decision in " + str(DECISIONS), name="experiment_decision_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    experiment_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    decision: Mapped[str] = mapped_column(String(30), nullable=False)
+    effect_size: Mapped[float | None] = mapped_column(Float)
+    z_score: Mapped[float | None] = mapped_column(Float)
+    confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)
+    contamination_flags: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    proposed_action: Mapped[str | None] = mapped_column(String(20))
+    action_status: Mapped[str] = mapped_column(String(20), default=ACTION_STATUS_PENDING, nullable=False)
+    action_note: Mapped[str | None] = mapped_column(Text)
+    action_applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    action_applied_by_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class LearningRecord(Base, TimestampMixin):
+    """The per-site knowledge base: deterministic tallies of how a given
+    strategy or page category has actually performed on *this* site,
+    never transferred across tenants. ``preference_score`` is purely
+    informational in this batch (surfaced on the Learning Intelligence
+    dashboard) and is not yet consulted by the Phase 4 generator — see
+    docs/LEARNING_ENGINE.md for why that wiring is deferred."""
+
+    __tablename__ = "learning_records"
+    __table_args__ = (
+        UniqueConstraint("site_id", "dimension_type", "dimension_key", name="uq_learning_records_site_dimension"),
+        Index("ix_learning_records_site_id", "site_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    dimension_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    dimension_key: Mapped[str] = mapped_column(String(60), nullable=False)
+    improved_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    declined_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    no_effect_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    compromised_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    preference_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)

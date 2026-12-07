@@ -1,6 +1,15 @@
 # Data dictionary
 
-Source of truth: `apps/api/rankseo/models.py`. 24 tables. Every table that
+Source of truth: `apps/api/rankseo/models.py`. 24 tables for Batch 1
+(documented in full below); Batch 2 added 17 more across Phases 4-6
+(`metadata_candidates`, `optimisation_recommendations`,
+`connector_installations`, `deployment_manifests`, `experiments`,
+`learning_records`, and others) — each documented in its own phase doc
+(`docs/METADATA_ENGINE.md`, `docs/CONNECTOR_SDK.md`,
+`docs/EXPERIMENTATION_ENGINE.md`) rather than repeated here, since each
+table is explained alongside the pipeline that writes to it. The same
+tenancy rule applies to every one of them without exception. Every table
+that belongs to a tenant carries `workspace_id`; every table that belongs to a
 belongs to a tenant carries `workspace_id`; every table that belongs to a
 specific site additionally carries `site_id` and declares a composite foreign
 key `(site_id, workspace_id) → sites(id, workspace_id)`, so a row can never be

@@ -10,7 +10,9 @@ __pycache__/
 node_modules/
 .next/
 .playwright-mcp/
+packages/*/dist/
 
 # Local config
 .env
 .env.local
+*.tsbuildinfo

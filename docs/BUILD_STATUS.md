@@ -1,6 +1,36 @@
 # RankSEO — build status
 
-Last updated: 2026-12-06 (second session). Branch: `feat/batch-1-phases-1-3`.
+Last updated: 2026-12-07 (fourth session — Batch 2.1 hardening,
+**complete**). Branch: `feat/batch-2-phases-4-6` (branched from
+`feat/batch-1-phases-1-3`, PR #1, which is still open/unmerged; PR #2
+tracks this branch against PR #1). Neither PR has been merged or
+deployed; Batch 3 has not been started.
+
+## Batch 2.1 hardening (this session) — final status
+
+This session worked through the Batch 2.1 hardening brief's 8 items.
+All 8 are closed out; this section records exactly what was verified,
+honestly, including the one target (published versions) that fell
+slightly short and why.
+
+| # | Item | Status |
+|---|---|---|
+| 1 | Fix GitHub CI | **Done, verified green**. Root cause: the CI workflow installed `requirements.lock` + `ruff` but never `pytest` itself, so the API job failed in ~19s before any test ran. Fixed on both `feat/batch-2-phases-4-6` and `feat/batch-1-phases-1-3` (PR #1's branch); added a new `connector-sdk` CI job (never existed before). Confirmed via `gh run watch`: both PR #1 and PR #2 fully green across all jobs. |
+| 2 | Learning feedback loop into Phase 4 generator | **Done, tested**. `experiments/learning.py::strategy_ranking_adjustment` (bounded ±5/100, confidence-gated) wired into `optimisation/recommendations.py::rank_candidates_with_learning`, extracted as its own testable function specifically so "hard validation always wins over any learned preference" is proven directly. 13 new tests, all passing, fully backward compatible (zero adjustment with no history). |
+| 3 | Concurrent publishing safety | **Done, verified against real PostgreSQL.** `publish/deployment.py` now takes a site-wide `SELECT ... FOR UPDATE` lock (PostgreSQL only, same dialect check as `jobs.py`) before every publish/rollback/freeze-toggle, re-fetches and re-checks state under that lock, and uses deterministic idempotency keys with real unique constraints (new migration `fda55141f624`, zero drift). Real PostgreSQL concurrency tests (`test_concurrency_postgres.py`, 3 scenarios, two real threads/connections each, synchronised with a `threading.Barrier`, run against a real `docker compose up -d db`) **all 3 passed** (`3 passed in 313.52s`) once the barrier/join timeouts were raised to accommodate this session's memory-constrained host (~820MB–1.2GB free RAM throughout; earlier runs at shorter timeouts saw threads time out reaching their own sync point before any lock contention — host slowness, not a logic defect, confirmed by this clean pass once given enough headroom). See `docs/CONCURRENCY_HARDENING.md`. |
+| 4 | Statistical engine audit | **Done, tested**. Added `assess_pretreatment_balance` (rejects a controlled-group comparison whose groups were never comparable before the change), cluster-robust/between-page variance for multi-page control groups (`evaluate_controlled_group(..., control_page_deltas=...)`, never understates uncertainty from pooling alone), a sequential-testing cap (`MAX_WINDOW_EXTENSIONS=2` — an experiment stuck at insufficient-evidence is concluded inconclusive and hidden to a human rather than re-tested forever), and explicit non-causal/suggestive-not-proof labelling on every result. 13 new tests in `test_statistics_audit.py`, all passing. |
+| 5 | Performance benchmark rerun (1,000 pages / 50,000 rows / 5,000 candidates / 1,000 versions / 100 experiments) | **Done, confirmed.** Reran `scripts/benchmark_batch2.py --pages 1850 --queries 1300 --target-versions 1000 --target-experiments 100 --generation-pages 1850` as a persistently-logged background process. **Achieved: 1,862 pages, 99,030 search-query rows, 5,557 candidates, 931 published versions, 100 experiments** — 4 of 5 targets exceeded, versions reached 93.1% (explained honestly in `docs/PERFORMANCE_BENCHMARKS.md`: 0% publish-step failure rate; the gap is 919 of 1,850 recommendations ending in `failed` status upstream of publishing, from generating metadata directly without a backing opportunity on this fixture — a validation-pipeline behaviour, not a capacity ceiling). Also ran a separate connector-SDK rendering-overhead micro-benchmark, which caught and fixed a real O(n) lookup bug (900x: 12.16µs → 13.4ns/call) — see `docs/HANDOFF.md`. Full write-up in `docs/PERFORMANCE_BENCHMARKS.md`; raw JSON at `docs/benchmark-batch2-results.json`. |
+| 6 | Harden scheduled jobs | **Done, tested**. Audited `jobs.py` against the full checklist (duplicate prevention, distributed locking, retries, missed-execution/worker-interruption recovery, idempotency, logging, stale detection, timezone correctness) — all already correct. Found and fixed two real gaps: `POST /optimisation/bulk` and the new `sweep-experiments` CLI command both enqueued jobs with **no idempotency key at all**, so a double-click or overlapping cron invocation could queue a duplicate job. Fixed both (deterministic, date-scoped key for the sweep). 3 new regression tests, all passing. Docker deployment instructions for the cron-driven sweep added to `docs/JOB_SCHEDULING.md`. |
+| 7 | Google Search Console OAuth readiness | **Reviewed, no code changes needed**. Full review of `gsc/oauth.py` and its 32 existing tests against the brief's checklist (token handling, property permissions, state, refresh, encryption, reconnect/disconnect) — all already correct and already tested. Live OAuth remains explicitly, honestly unverified (no real Google Cloud credentials in this environment) — recorded, not claimed. See `docs/GSC_OAUTH_REVIEW.md`. |
+| 8 | Final regression assessment, docs, commit, PR update | **Done.** Full Phase 1-6 lifecycle (`test_end_to_end_lifecycle.py`) reconfirmed passing, including the two dedicated London-exclusion/virtual-office-Bangalore fixture tests (`-k "london or exclu"`, 2 passed). Full backend suite (648 tests, excluding the Postgres-only file), the 3 real-PostgreSQL concurrency tests, 16 SDK tests, 22 web tests — all passing in this final pass. `ruff check rankseo tests` clean (the CI-scoped command; `alembic/` itself is out of CI's lint scope and was not touched). Migration drift check (`alembic upgrade head` + `revision --autogenerate`, matching CI's exact method) reconfirmed zero drift. `docs/HANDOFF.md` and this file updated; final commit pushed; PR #2 updated with the actual final results below. |
+
+**Test totals (final)**: 648 backend tests + 3 real-PostgreSQL concurrency tests + 16 connector-SDK tests + 22 web-frontend tests = **689 tests, all passing**. Ruff clean, zero Alembic migration drift across four migrations total (three from Batch 2, one new in Batch 2.1: `fda55141f624`).
+
+**Outstanding, by design, not an oversight**: live Google OAuth has still never been exercised against a real Google Cloud project and a real verified Search Console property — no live credentials exist in this environment, and this was never claimed otherwise (see `docs/GSC_OAUTH_REVIEW.md` and item 7 above). This is the one genuine external dependency carried forward; everything else in items 1-8 was verified directly in this session. Batch 3 (Phases 7-9) has not been started.
+
+---
+
+## Batch 2 (Phases 4-6), completed prior session
 
 This file is the resume point for the next coding agent. It records what is
 **actually built and verified**, what is partial, and what has not been started.
@@ -16,13 +46,204 @@ observed in this session.
 | 1 | Phase 1 — Platform foundation | **Done** (backend + UI), see gaps below |
 | 1 | Phase 2 — Crawling & search data | **Done** (backend + UI), live OAuth untested |
 | 1 | Phase 3 — Keyword & opportunity intelligence | **Done** (backend + UI) |
-| 2 | Phase 4 — Adaptive metadata engine | **Not started** |
-| 2 | Phase 5 — Publishing connector | **Not started** |
-| 2 | Phase 6 — Experimentation & learning | **Not started** |
+| 2 | Phase 4 — Adaptive metadata engine | **Done** (backend + UI), see below |
+| 2 | Phase 5 — Publishing connector | **Done** (backend + SDK + UI), see below |
+| 2 | Phase 6 — Experimentation & learning | **Done** (backend + UI), see below |
 
-A Batch 2 brief (Phases 4–6) was received mid-session. It was **not** started:
-its own Step 0 requires a working, committed Batch 1, which is what this branch
-delivers. See "Batch 2 handoff" at the end.
+## Batch 2 — Phase 6 (this session)
+
+**What was built**: `rankseo/experiments/` — `metrics.py` (aggregates real
+`search_page_daily` data over a date window using the identical
+impression-weighted CTR/position rule Phase 3/4 already use);
+`statistics.py` (a plain two-proportion z-test, `math.erf` only, no
+SciPy/NumPy dependency, with every threshold a documented engineering
+default); `contamination.py` (a position-shift heuristic and a check that
+no control-group page itself changed during the observation window, either
+of which forces `experiment_compromised` regardless of the numbers);
+`experiments.py` (experiment creation, deriving baseline/observation
+windows from the metadata version's actual `deployed_at`); `engine.py`
+(orchestrates window-completeness → metrics → contamination → decision →
+learning update → adaptive action); `actions.py` (maps a decision to
+retain/restore/extend/regenerate/investigate/pause, reusing Phase 5's exact
+double opt-in for automatic application, plus a churn guard that forces
+`pause` after 3 consecutive non-improved outcomes on the same page);
+`learning.py` (a per-site, never-cross-tenant knowledge base with neutral
+defaults when sparse). 4 new tables + 1 clean migration (`3951dadb17f5`,
+verified zero-drift). A new `/sites/{id}/experiments` + `/sites/{id}/learning`
+API surface, a new `experiment_sweep` background job, and a new
+`sweep-experiments` CLI command meant to be driven by host cron (consistent
+with Batch 1's documented no-in-process-beat-scheduler decision). Two new
+screens, `/experiments` and `/learning`, both promoted from "Planned" to
+real, following the existing design system.
+
+**The 8 named deterministic test scenarios the build contract asks for**
+are implemented as real, passing unit tests
+(`test_experimentation_engine.py::TestEightScenarios`): genuine
+improvement, decline, no effect, low sample, **seasonal interference**
+(the scenario that demonstrates *why* the controlled-group mode exists: a
+single-page-observational read of a shared site-wide lift says "improved";
+the controlled-group read of the identical data, with a matched control
+group showing the same lift, correctly nets it out to "no meaningful
+difference"), ranking/position changes (caught by contamination detection,
+overriding what the raw CTR numbers alone would say), incomplete/missing
+data, and control-group contamination. None of these — or any other
+synthetic/deterministic test in this suite — is ever presented as proof of
+a real-world search outcome; see docs/EXPERIMENTATION_ENGINE.md.
+
+**Tests**: 26 new backend tests covering the 8 scenarios, the
+position-shift and control-contamination overrides, window-completeness
+and window-extension behaviour, the full improved→retain and
+declined→restore lifecycles (both with and without automation authorised),
+the guarantee that a compromised run never counts as clean evidence either
+way, per-site learning isolation, the churn guard, and the full
+create→evaluate→list API/tenancy journey (role checks, cross-tenant 404s).
+**Totals after Phase 6: 603 backend tests pass**, ruff clean, 0 migration
+drift, `npx tsc --noEmit` clean, `npx vitest run` 22/22 (web), `next build`
+succeeds for all 15 routes including `/experiments` and `/learning`.
+
+**Two real bugs found while writing these tests** (not test-script bugs):
+(1) `Experiment`-dependent cross-session queries needed `MetadataVersion
+.deployed_at` (a `datetime`) compared against `Experiment.observation_start`
+(a `date`) in `contamination.py` — the same naive/aware-style mismatch
+class as a Phase 4 bug from the previous session — fixed by converting to a
+UTC-aware `datetime` before the comparison. (2) None of the actual engine
+logic needed a second fix; the only other failures found while testing were
+genuine test-fixture bugs (a hardcoded workspace slug colliding across two
+sites seeded in the same test, and an API-registered site using a
+`.rankseo.test` hostname that the Phase 1 "fixture origins need a demo
+workspace" guard correctly rejected) — both fixed in the test file, not the
+implementation.
+
+**Not built in this batch, by design**: the Phase 4 generator does not yet
+consult the learning engine's `preference_score` (the accessor exists and
+is tested; wiring it into Phase 4's already-tested strategy-priority logic
+is deferred to avoid regressing committed, passing code under this batch's
+time budget — see docs/LEARNING_ENGINE.md); there is no in-process beat
+scheduler (cron-driven by design, consistent with Batch 1's architecture).
+
+## Batch 2 — Phase 5 (previous session)
+
+**What was built**: `rankseo/publish/` (Ed25519 `signing.py` reusing the
+existing `cryptography` dependency — no new package; `manifests.py`
+building a full-state-snapshot manifest per site; `policy.py`, the three
+deployment modes with Monitor Only as the hard, unconditional default for
+every new site; `deployment.py` orchestrating publish/rollback/disable, all
+through `evaluate_policy`; `verification.py` reusing the crawler's
+SSRF-hardened `safe_fetch`/`extract_page` directly). 7 new tables + 1 clean
+migration (`fb462114b224`, verified zero-drift). 20 new API routes split
+across an admin surface (owner/editor-gated, same tenancy pattern as every
+other router) and a connector-facing surface that takes **no `site_id`
+parameter at all** — the site is resolved exclusively from which scoped
+bearer credential authenticated the request, which is what makes
+cross-tenant manifest access structurally impossible rather than merely
+checked. A real, independently-tested TypeScript SDK
+(`packages/connector-sdk`, `@rankseo/connector-sdk`) with its own Ed25519
+verification (Node's built-in `crypto`, zero third-party crypto
+dependency), replay protection, and an offline-first local cache, plus an
+example Next.js `generateMetadata` integration showing a genuine
+server-side override (not client-side `document.title` rewriting, which
+would be indistinguishable from cloaking). A `/publishing` dashboard
+(connector status, signing key + rotation, scoped credentials shown once,
+policy editor, version history with per-row rollback/verify, connector
+activity log).
+
+One real state-machine bug found and fixed while writing the Phase 5
+tests: the Phase 4 lifecycle only allowed the `rollback` transition from
+`measuring` (an experiment-observation state Phase 6 hasn't built yet), so
+a same-session "publish then immediately roll back" was impossible. Added
+`published -> rollback` as a second, independent path, documented in
+`rankseo/optimisation/recommendations.py`.
+
+**Tests**: 33 new backend tests (`test_publishing_connector.py`) covering
+signing/manifest round-trips with tamper detection, every policy rule
+(monitor-only default, protected paths, quality floor, emergency freeze,
+rate limits, minimum interval), publish/rollback including "restore the
+previous version" vs. "remove the override and fall back to native
+metadata", deployment verification against a mocked-but-real HTTP fetch
+(including a simulated site-offline case that must not crash), and the
+full connector-facing HTTP contract: missing/wrong-scope/revoked/expired
+credentials, **the cross-tenant isolation test**
+(`test_cross_tenant_credential_can_only_ever_see_its_own_site` — two
+sites' credentials, confirmed each can only ever fetch its own manifest),
+and a full API-level approve-to-publish-to-SDK-fetch-to-rollback journey.
+16 new SDK tests (`packages/connector-sdk`, vitest) including **two
+cross-language fixtures**: a payload canonicalised and a manifest signed
+by the real Python backend, verified byte-for-byte and signature-valid by
+the independent TypeScript implementation — this is a genuine interop
+check, not a self-consistency one.
+
+**Totals after Phase 5**: 577 backend tests pass (544 + 33), ruff clean, 0
+migration drift, `npx tsc --noEmit` clean (web + SDK), `npx vitest run`
+22/22 (web) + 16/16 (SDK), 0 npm audit vulnerabilities (SDK), `next build`
+succeeds for all 13 routes including the new `/publishing` page.
+
+**Known limitation** (documented in `docs/PUBLISHING_SECURITY.md`): the
+rate-limit/interval checks run inside the request's own DB transaction, not
+behind a row-level lock; a true sub-second concurrent-publish race on the
+same page is not formally excluded in this batch. Recorded for Batch 3, not
+silently assumed away.
+
+**Not built in this batch, by design**: WordPress/Shopify connector
+adapters (the manifest contract itself is adapter-agnostic HTTP + Ed25519,
+but only the Next.js/Node SSR example is wired up); a distributed rate
+limiter (consistent with the no-Redis/no-microservice-sprawl constraint).
+
+## Batch 2 — Phase 4 (previous session)
+
+**Branch**: `feat/batch-2-phases-4-6`, created from `feat/batch-1-phases-1-3`
+(not from `main`, which is still just the original `CLAUDE.md`).
+
+**Baseline before starting**: 491 backend tests passed, ruff clean, zero
+migration drift (re-verified at the start of this session before any new
+code was written, per the Step 0 audit instruction).
+
+**What was built**: `rankseo/optimisation/` (profile, generator, validation,
+scoring, recommendations), 6 new tables + 1 clean Alembic migration
+(`b9837c5c585e`, verified zero-drift), 11 new API routes
+(`rankseo/api/optimisation.py`), the `metadata_generation` background job, and
+a full `/optimisation` screen (overview, recommendation review drawer with
+approximate desktop/mobile SERP previews, bulk-generation dialog, read-only
+business-rules view). Full design in `docs/METADATA_ENGINE.md`.
+
+**Tests added this session**: 29 pure-unit tests
+(`test_metadata_engine.py` — generator diversity, every hard-validation rule
+including the London case, scoring renormalisation) + 24 database/API tests
+(`test_optimisation_engine.py` — generation against the real seeded demo
+fixtures, the full state machine including invalid-transition and
+terminal-state refusal, revalidation-after-business-change, bulk-target
+resolution, the background job via `drain()`, and cross-tenant IDOR checks
+mirroring Batch 1's pattern). **Total: 544 backend tests pass**, ruff clean,
+`npx tsc --noEmit` clean, `npx vitest run` 22/22, `next build` succeeds for
+all 12 routes (`/optimisation` added).
+
+**The critical acceptance test**: `test_no_generated_recommendation_ever_mentions_london`
+generates real recommendations for every accepted opportunity on the seeded
+UK accommodation fixture (the same fixture where London has the highest
+observed demand on the site) and asserts the word "london" appears in zero
+generated candidates. A second test (`test_a_london_candidate_would_be_hard_rejected_if_ever_produced`)
+confirms the backstop still works even if a future change caused a
+London-naming draft to be generated in the first place.
+
+**Two real bugs found and fixed while testing** (not just test-script bugs):
+1. `profile.py` compared a timezone-aware `last_crawled_at` against a naive
+   `datetime.combine(...)` for a page with search data but no crawl yet —
+   crashed with `TypeError: can't compare offset-naive and offset-aware
+   datetimes`. Fixed by making the comparison UTC-aware throughout.
+2. The state machine had no `approved → failed` transition, so
+   `revalidate_before_publish` (required by the build contract: "If page
+   content or business facts change after approval, revalidate... before
+   publication") would itself have raised `TransitionError` the first time a
+   revalidation failed on a recommendation that was approved but not yet
+   scheduled. Added the missing transition.
+
+**One design bug found via a written test and fixed in the generator
+itself**: the original cap-to-5-candidates logic walked strategies in
+declaration order and silently dropped anything past the 5th without
+recording why, and two strategies with the same title but different
+descriptions could both survive (identical titles defeat diversity even
+when descriptions differ). Fixed with priority-ordered selection (verified
+offer > CTR opportunity > geographic > ... > brand-led) plus an explicit
+title-identity check, both now covered by dedicated tests.
 
 ---
 

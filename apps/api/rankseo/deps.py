@@ -17,7 +17,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Annotated, Callable
+from typing import TYPE_CHECKING, Annotated, Callable
+
+if TYPE_CHECKING:
+    from .models import ConnectorCredential, ConnectorInstallation
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request, status
 from sqlalchemy import func, select
@@ -335,3 +338,74 @@ def validated_sort(pagination: Pagination, allowed: dict[str, object], default: 
 
 
 ROLE_LABELS = {ROLE_OWNER: "Owner", ROLE_EDITOR: "Editor", ROLE_VIEWER: "Viewer"}
+
+
+# ============================================================================
+# Phase 5: connector authentication
+#
+# The site a connector request applies to is resolved *from the credential
+# itself*, never from a client-supplied path/query parameter. This is a
+# structural guarantee, not a check that could be forgotten on one route:
+# every connector endpoint takes no site_id at all, so there is nothing for a
+# caller to even try substituting another tenant's id into.
+# ============================================================================
+@dataclass(slots=True)
+class ConnectorPrincipal:
+    credential: "ConnectorCredential"
+    installation: "ConnectorInstallation"
+    site: Site
+
+    @property
+    def workspace_id(self) -> str:
+        return self.site.workspace_id
+
+
+def _connector_credential_scope(required_scope: str):
+    def dependency(request: Request, db: SessionDep) -> ConnectorPrincipal:
+        from .models import ConnectorCredential, ConnectorInstallation
+
+        header = request.headers.get("authorization", "")
+        if not header.lower().startswith("bearer "):
+            raise api_error(
+                status.HTTP_401_UNAUTHORIZED, "connector_token_missing",
+                "Provide the connector credential as 'Authorization: Bearer <token>'.",
+            )
+        token = header[7:].strip()
+        if not token:
+            raise api_error(status.HTTP_401_UNAUTHORIZED, "connector_token_missing", "Empty bearer token.")
+
+        row = db.execute(
+            select(ConnectorCredential).where(ConnectorCredential.token_hash == hash_token(token))
+        ).scalar_one_or_none()
+        if row is None:
+            raise api_error(status.HTTP_401_UNAUTHORIZED, "connector_token_invalid", "Unknown connector credential.")
+        now = utcnow()
+        if row.revoked_at is not None:
+            raise api_error(status.HTTP_401_UNAUTHORIZED, "connector_token_revoked", "This credential has been revoked.")
+        if row.expires_at is not None and row.expires_at <= now:
+            raise api_error(status.HTTP_401_UNAUTHORIZED, "connector_token_expired", "This credential has expired.")
+        if required_scope not in (row.scopes or []):
+            raise api_error(
+                status.HTTP_403_FORBIDDEN, "connector_scope_missing",
+                f"This credential does not have the '{required_scope}' scope.",
+            )
+
+        installation = db.execute(
+            select(ConnectorInstallation).where(ConnectorInstallation.site_id == row.site_id)
+        ).scalar_one_or_none()
+        if installation is None or installation.status == "disabled":
+            raise api_error(status.HTTP_409_CONFLICT, "connector_disabled", "The connector for this site is disabled.")
+        site = db.get(Site, row.site_id)
+        if site is None or site.archived_at is not None:
+            raise api_error(status.HTTP_404_NOT_FOUND, "site_not_found", "The site for this credential no longer exists.")
+
+        row.last_used_at = now
+        db.commit()
+        return ConnectorPrincipal(credential=row, installation=installation, site=site)
+
+    return dependency
+
+
+ConnectorManifestReadDep = Annotated[ConnectorPrincipal, Depends(_connector_credential_scope("manifest_read"))]
+ConnectorHeartbeatDep = Annotated[ConnectorPrincipal, Depends(_connector_credential_scope("heartbeat_write"))]
+ConnectorAckDep = Annotated[ConnectorPrincipal, Depends(_connector_credential_scope("ack_write"))]
