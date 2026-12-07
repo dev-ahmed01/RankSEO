@@ -1,5 +1,9 @@
 # Handoff for the next coding agent
 
+**If you are Codex (or any agent without access to this conversation),
+start with `AGENTS.md` instead** — it's the condensed, command-oriented
+version of everything below, written assuming zero prior context.
+
 Read `docs/BUILD_STATUS.md` first — it has the verified test results and
 the honest list of what's missing. This file is about *how the pieces fit
 together*, for whoever picks up Batch 4 (Phases 10-12, per CLAUDE.md) or
@@ -8,6 +12,17 @@ Content/Internal Linking Intelligence, Competitor/Geographic/AI Search
 Intelligence) is complete — see `docs/BATCH_3_IMPLEMENTATION.md` for its
 own overview and the "Batch 3 orientation" section below for what a
 Batch 4 agent specifically needs to know before touching this code.
+
+**Production readiness and Customer Zero handoff** (merge sequence,
+Docker Compose + Caddy deployment, backups/restore/rollback, Google
+OAuth setup walkthrough, Workspace-by-Emlen/Accom-by-Emlen onboarding,
+the real-world experiment framework, and the full Phase 1-9 feature-
+completeness register) is its own set of documents, not repeated here:
+`docs/PRODUCTION_DEPLOYMENT.md`, `docs/GOOGLE_OAUTH_SETUP.md`,
+`docs/CUSTOMER_ZERO.md`, `docs/FEATURE_COMPLETENESS.md`. None of PRs #1-3
+has been merged or deployed as of this writing — see
+`docs/PRODUCTION_DEPLOYMENT.md` §1 for the exact safe merge sequence
+before that happens.
 
 ## Orientation: read these before touching anything
 

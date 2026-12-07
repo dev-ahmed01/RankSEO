@@ -1,0 +1,35 @@
+# RankSEO production reverse proxy. Replace `rankseo.example.com` with the
+# real domain before first start; Caddy obtains and renews a Let's Encrypt
+# certificate for it automatically (the only reason ports 80/443 are
+# published on the host at all).
+#
+# Same-origin by design, and simpler than it might look: Caddy only ever
+# talks to the `web` container. apps/web/next.config.ts already rewrites
+# every `/api/v1/*` request server-side to RANKSEO_API_ORIGIN (set to
+# http://api:8000 in infra/docker-compose.prod.yml) - that is what keeps
+# the browser same-origin with the API, not Caddy routing. Splitting
+# `/api/*` to the api container directly here would bypass that rewrite
+# and the API's own CSRF/cookie assumptions about the request's origin,
+# so don't do it - route everything to `web` and let Next.js do the one
+# proxy hop it already does in development too.
+
+rankseo.example.com {
+	encode gzip
+
+	reverse_proxy web:3000
+
+	# Security headers appropriate for a dashboard served over HTTPS only.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	log {
+		output file /data/access.log {
+			roll_size 10mb
+			roll_keep 5
+		}
+	}
+}

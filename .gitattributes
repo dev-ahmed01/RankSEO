@@ -1,0 +1,7 @@
+# Shell scripts run inside Linux containers (Alpine) via a #!/bin/sh
+# shebang - a CRLF line ending breaks that shebang on Linux regardless of
+# the cloning machine's own git autocrlf setting. Force LF unconditionally
+# for these, rather than relying on every contributor's local git config.
+*.sh text eol=lf
+infra/Caddyfile text eol=lf
+Dockerfile text eol=lf

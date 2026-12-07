@@ -1,0 +1,207 @@
+# RankSEO production deployment for a single, modest Ubuntu VPS.
+#
+# This is a replacement for the root compose.yaml, not an addition to it
+# — compose.yaml is the local-development file (exposes Postgres on
+# 127.0.0.1:5432 for local inspection, uses a fixed weak password, no
+# resource limits, no reverse proxy). This file is what actually runs on
+# the server. See docs/PRODUCTION_DEPLOYMENT.md for the full walkthrough,
+# backup/restore procedures, and the merge-then-deploy sequence.
+#
+# Usage (from /opt/rankseo on the VPS, after cloning the repo and
+# writing apps/api/.env with real production values — see
+# docs/PRODUCTION_DEPLOYMENT.md "Secrets" section; chmod 600 that file):
+#
+#   docker compose -f infra/docker-compose.prod.yml --env-file apps/api/.env up -d --build
+#
+# Caddy terminates TLS and reverse-proxies both the web app and the API
+# under one domain (see infra/Caddyfile), so the API is never directly
+# internet-facing and the web app's same-origin cookie/CSRF model (see
+# docs/security.md) keeps working unchanged — only the origin changes
+# from localhost to the real domain.
+#
+# No service here publishes a database port. Postgres, the API, and the
+# worker are reachable only on the internal Docker network; Caddy is the
+# only container with a published port (80/443).
+#
+# Secrets: this file reads RANKSEO_DATABASE_URL and every other
+# RANKSEO_* setting straight from apps/api/.env via env_file, exactly
+# like the development compose.yaml already does — rankseo/config.py has
+# no separate Docker-secrets-file convention, so don't invent one; keep
+# the real values in that one file, chmod 600, never committed (already
+# gitignored).
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - ../apps/api/.env
+    environment:
+      # Overrides whatever placeholder might be in .env's own POSTGRES_*
+      # if present; the real secret is POSTGRES_PASSWORD itself, which
+      # MUST be set to a strong, generated value in apps/api/.env before
+      # first start (see docs/PRODUCTION_DEPLOYMENT.md). It cannot be
+      # changed later without a manual password change inside Postgres.
+      POSTGRES_USER: rankseo
+      POSTGRES_DB: rankseo
+    volumes:
+      - rankseo-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rankseo -d rankseo"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [rankseo-internal]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+    logging: &default-logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  migrate:
+    build:
+      context: ../apps/api
+    env_file:
+      - ../apps/api/.env
+    command: ["python", "-m", "rankseo.cli", "init-db"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [rankseo-internal]
+    logging: *default-logging
+
+  api:
+    build:
+      context: ../apps/api
+    restart: unless-stopped
+    env_file:
+      - ../apps/api/.env
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health',timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks: [rankseo-internal]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768m
+    logging: *default-logging
+
+  worker:
+    build:
+      context: ../apps/api
+    restart: unless-stopped
+    env_file:
+      - ../apps/api/.env
+    command: ["python", "-m", "rankseo.worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks: [rankseo-internal]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768m
+    logging: *default-logging
+
+  # One-shot service, run on a schedule by the host's cron, never by
+  # `docker compose up` — see the crontab example in
+  # docs/PRODUCTION_DEPLOYMENT.md and docs/JOB_SCHEDULING.md. `profiles`
+  # keeps it out of the default `up` entirely.
+  experiment-sweep:
+    build:
+      context: ../apps/api
+    env_file:
+      - ../apps/api/.env
+    command: ["python", "-m", "rankseo.cli", "sweep-experiments"]
+    profiles: ["sweep"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [rankseo-internal]
+    logging: *default-logging
+
+  # One-shot backup service, also cron-triggered (see
+  # docs/PRODUCTION_DEPLOYMENT.md "Backups"). Never has a password of its
+  # own - reads PGPASSWORD from the same .env the db service uses.
+  backup:
+    image: postgres:16-alpine
+    env_file:
+      - ../apps/api/.env
+    environment:
+      POSTGRES_USER: rankseo
+      POSTGRES_DB: rankseo
+      PGHOST: db
+    volumes:
+      - ./backup.sh:/backup.sh:ro
+      - rankseo-backups:/backups
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    profiles: ["backup"]
+    networks: [rankseo-internal]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ../apps/web
+    restart: unless-stopped
+    environment:
+      RANKSEO_API_ORIGIN: http://api:8000
+      PORT: "3000"
+    depends_on:
+      - api
+    networks: [rankseo-internal]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - web
+      - api
+    networks: [rankseo-internal]
+    logging: *default-logging
+
+networks:
+  rankseo-internal:
+    driver: bridge
+    # Not set to `internal: true` because Caddy needs outbound access for
+    # ACME (Let's Encrypt) certificate issuance/renewal. db/api/worker
+    # still never publish a host port regardless of this network's own
+    # internet access - that is what actually keeps them unreachable from
+    # outside the VPS, not this flag.
+
+volumes:
+  rankseo-db-data:
+  rankseo-backups:
+  caddy-data:
+  caddy-config:
