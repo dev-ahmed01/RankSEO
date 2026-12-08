@@ -26,7 +26,9 @@ from rankseo.content.gaps import detect_content_gaps
 from rankseo.content.graph import page_excluded_reasons, topic_similarity
 from rankseo.content.linking import detect_internal_link_opportunities
 from rankseo.intelligence.relevance import BusinessFacts
+from rankseo.jobs import enqueue, run_job_now
 from rankseo.models import (
+    JOB_SUCCEEDED,
     TECH_ISSUE_DETECTED,
     BusinessProfile,
     ClusterMember,
@@ -43,6 +45,7 @@ from rankseo.models import (
     Workspace,
 )
 from rankseo.security import stable_hash
+from rankseo.tasks import JOB_CONTENT_INTELLIGENCE
 
 ORIGIN = "https://content-intel.rankseo.test"
 
@@ -370,3 +373,45 @@ def test_tenant_isolation_across_all_three_engines(session):
 
     linking_outcome_b = detect_internal_link_opportunities(session, site=site_b)
     assert linking_outcome_b.graph_stats.page_count == 0
+
+
+# ------------------------------------------------- the registered job handler itself
+def test_content_intelligence_job_succeeds_end_to_end(session):
+    """Runs the actual registered job handler (rankseo.tasks.content_intelligence)
+    through the real enqueue/run_job_now path, not just the underlying
+    engine function directly - this is the path a previous version of
+    this job crashed on (LinkGraphStats.__dict__ raising AttributeError
+    on a slots=True dataclass) after already committing all of its real
+    work, which every other test in this file bypassed by calling
+    run_content_intelligence directly instead of through the job queue."""
+    site = _seed_site(session)
+    _page(session, site, "/one")
+    _page(session, site, "/two")
+
+    job = enqueue(session, kind=JOB_CONTENT_INTELLIGENCE, workspace_id=site.workspace_id, site_id=site.id, payload={"trigger": "test"})
+    session.commit()
+    result = run_job_now(job.id)
+
+    assert result.status == JOB_SUCCEEDED, result.error
+    assert isinstance(result.result["linking_graph_stats"], dict)
+    assert result.result["linking_graph_stats"]["page_count"] == 2
+
+
+def test_linking_stats_route_serialises_real_stats(session):
+    """GET /sites/{id}/content/linking-stats through the actual route
+    function - the other path that crashed on LinkGraphStats.__dict__."""
+    from rankseo.api.content import get_link_graph_stats
+    from rankseo.deps import Principal, SiteContext, WorkspaceContext
+    from rankseo.models import User
+
+    site = _seed_site(session)
+    _page(session, site, "/one")
+    _page(session, site, "/two")
+    user = User(email="linkstats@example.test", email_normalised="linkstats@example.test", password_hash="x")
+    session.add(user)
+    session.flush()
+    workspace = session.get(Workspace, site.workspace_id)
+    context = SiteContext(site=site, workspace=WorkspaceContext(workspace=workspace, role="owner", principal=Principal(user=user, session=None)))
+
+    stats = get_link_graph_stats(context, session)
+    assert stats.page_count == 2

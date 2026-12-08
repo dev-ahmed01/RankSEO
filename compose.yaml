@@ -66,6 +66,18 @@ services:
     environment:
       RANKSEO_DATABASE_URL: postgresql+psycopg://rankseo:rankseo@db:5432/rankseo
     command: ["python", "-m", "rankseo.worker"]
+    # Overrides the api image's inherited HEALTHCHECK, which curls its
+    # own HTTP server on :8000 - the worker never listens on any port,
+    # so that check always fails (confirmed: `docker compose ps` showed
+    # `worker` as permanently "unhealthy" otherwise, despite running and
+    # draining jobs correctly). This checks PID 1 is still the worker
+    # process it should be, instead of a port nothing here ever opens.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q rankseo.worker /proc/1/cmdline"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy
@@ -75,6 +87,13 @@ services:
   web:
     build:
       context: ./apps/web
+      # Matches the Dockerfile's own ARG default - redundant as written,
+      # but explicit here in case a future topology ever needs a
+      # different one. RANKSEO_API_ORIGIN below, at container-run time,
+      # has NO effect on the same-origin proxy - see apps/web/Dockerfile's
+      # build stage comment for why (confirmed by actually running this).
+      args:
+        RANKSEO_API_ORIGIN: http://api:8000
     restart: unless-stopped
     environment:
       RANKSEO_API_ORIGIN: http://api:8000

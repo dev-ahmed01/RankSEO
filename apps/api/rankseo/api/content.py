@@ -6,6 +6,8 @@ than a new one - see docs/CONTENT_INTELLIGENCE.md.
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 from fastapi import APIRouter, Query, status
 from sqlalchemy import func, select
 
@@ -123,7 +125,11 @@ def update_link_recommendation(rec_id: str, payload: UpdateLinkRecommendationReq
 def get_link_graph_stats(context: SiteDep, db: SessionDep) -> LinkGraphStatsOut:
     pages = list(db.execute(select(Page).where(Page.site_id == context.id, Page.workspace_id == context.workspace_id, Page.is_active.is_(True))).scalars())
     stats = compute_link_graph_stats(pages)
-    return LinkGraphStatsOut(**stats.__dict__)
+    # LinkGraphStats is a slots=True dataclass - no instance __dict__,
+    # confirmed by actually calling this route and getting an
+    # AttributeError (the same bug existed in tasks.py's
+    # content_intelligence job, fixed there too).
+    return LinkGraphStatsOut(**asdict(stats))
 
 
 @router.post("/sites/{site_id}/content/runs", status_code=status.HTTP_202_ACCEPTED)

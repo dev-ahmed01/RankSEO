@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.orm import Session
 
 from ..gsc.client import final_data_through
@@ -161,7 +161,13 @@ def overview_payload(db: Session, context, *, window_days: int = 28) -> Overview
                 func.sum(model.clicks),
                 func.sum(model.impressions),
                 func.sum(model.sum_top_position),
-                func.min(model.is_final),
+                # PostgreSQL has no min(boolean) aggregate (confirmed by
+                # actually running this query against real Postgres -
+                # works fine on SQLite, where booleans are just
+                # integers). Casting first works on both dialects;
+                # rankseo/api/search.py already carries the same fix for
+                # an equivalent query, which is how this one was found.
+                func.min(cast(model.is_final, Integer)),
             )
             .where(
                 model.site_id == site.id,

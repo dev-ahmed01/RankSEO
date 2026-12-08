@@ -1,0 +1,74 @@
+# Temporary, isolated WordPress + MySQL stack for runtime-validating the
+# RankSEO connector plugin (packages/wordpress-connector/rankseo-connector)
+# against a genuine PHP/WordPress install. Not part of the product's own
+# deployment - this file exists only for this validation session and is
+# not referenced by any other compose file or by docs/PRODUCTION_DEPLOYMENT.md.
+#
+# Usage:
+#   docker compose -p rankseo-wp-test -f infra/docker-compose.wordpress-test.yml up -d
+#   docker compose -p rankseo-wp-test -f infra/docker-compose.wordpress-test.yml down -v   # full teardown, including the throwaway DB volume
+
+services:
+  wp-db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: wptest-root
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: wptest-wp
+    volumes:
+      - wp-test-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [wp-test]
+
+  wordpress:
+    image: wordpress:php8.2-apache
+    restart: unless-stopped
+    depends_on:
+      wp-db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: wp-db
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: wptest-wp
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - wp-test-content:/var/www/html
+      - ../packages/wordpress-connector/rankseo-connector:/var/www/html/wp-content/plugins/rankseo-connector:ro
+    networks: [wp-test, rankseo-net]
+
+  wp-cli:
+    image: wordpress:cli-php8.2
+    depends_on:
+      wp-db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: wp-db
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: wptest-wp
+    volumes:
+      - wp-test-content:/var/www/html
+      - ../packages/wordpress-connector/rankseo-connector:/var/www/html/wp-content/plugins/rankseo-connector:ro
+    networks: [wp-test, rankseo-net]
+    entrypoint: ["tail", "-f", "/dev/null"]  # kept alive; run `wp` commands via `docker compose exec wp-cli wp ...`
+
+networks:
+  wp-test:
+    driver: bridge
+  # Joins the already-running RankSEO stack's network so the plugin's
+  # WP-Cron fetch can reach the real api container by its Docker DNS name.
+  rankseo-net:
+    external: true
+    name: rankseo_default
+
+volumes:
+  wp-test-db-data:
+  wp-test-content:

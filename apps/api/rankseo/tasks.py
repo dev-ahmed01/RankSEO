@@ -7,6 +7,7 @@ here runs on a customer page request.
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -907,7 +908,14 @@ def content_intelligence(context: JobContext) -> dict[str, Any]:
         "decay_created": outcome.decay.created,
         "decay_closed": outcome.decay.closed,
         "linking_created": outcome.linking.created,
-        "linking_graph_stats": outcome.linking.graph_stats.__dict__,
+        # LinkGraphStats is a slots=True dataclass, which has no
+        # instance __dict__ - confirmed by actually running this job:
+        # it crashed here after already committing all of this run's
+        # real work (gaps/decay/linking rows), so the job was reported
+        # failed despite succeeding, which risks an unnecessary retry
+        # of the expensive computation above. asdict() works on any
+        # dataclass regardless of slots.
+        "linking_graph_stats": asdict(outcome.linking.graph_stats),
     }
 
 

@@ -162,6 +162,36 @@ def test_attribution_excludes_pages_with_no_ga4_data(session):
     assert results == []
 
 
+def test_attribution_route_serialises_real_results(session):
+    """GET /sites/{id}/revenue/attribution, called through the actual
+    route function (not page_commercial_performance directly, which
+    every other attribution test in this file uses) - this is the path
+    that crashed with AttributeError on PageCommercialPerformance's
+    __dict__ (a slots=True dataclass has none), only visible once a
+    result row actually exists to serialise."""
+    from rankseo.api.revenue import get_attribution
+    from rankseo.deps import Principal, SiteContext, WorkspaceContext
+    from rankseo.models import User
+
+    site = _seed_site(session)
+    page = _page(session, site, "/route-landing")
+    today = date.today()
+    session.add(Ga4PageDaily(workspace_id=site.workspace_id, site_id=site.id, date=today, page_path="/route-landing", page_path_hash="h3", page_id=page.id, organic_sessions=50, conversions=5, revenue=250.0, source="ga4_api"))
+    session.add(SearchPageDaily(workspace_id=site.workspace_id, site_id=site.id, date=today, page_id=page.id, page_url=page.url, page_url_hash="h3", clicks=40, impressions=500, source="fixture"))
+    session.flush()
+
+    user = User(email="attrib@example.test", email_normalised="attrib@example.test", password_hash="x")
+    session.add(user)
+    session.flush()
+    workspace = session.get(Workspace, site.workspace_id)
+    context = SiteContext(site=site, workspace=WorkspaceContext(workspace=workspace, role="owner", principal=Principal(user=user, session=None)))
+
+    results = get_attribution(context, session, window_days=28)
+    assert len(results) == 1
+    assert results[0].page_id == page.id
+    assert results[0].organic_sessions == 50
+
+
 # -------------------------------------------------------------- forecasting
 def test_forecast_insufficient_data_with_no_history(session):
     site = _seed_site(session)

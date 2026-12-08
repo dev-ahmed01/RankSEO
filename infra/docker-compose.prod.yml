@@ -113,6 +113,17 @@ services:
     env_file:
       - ../apps/api/.env
     command: ["python", "-m", "rankseo.worker"]
+    # Overrides the api image's inherited HEALTHCHECK (an HTTP check
+    # against :8000, which the worker never listens on - confirmed by
+    # actually running this stack and seeing `worker` permanently
+    # "unhealthy" despite correctly draining jobs). Checks PID 1 is
+    # still the worker process instead.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q rankseo.worker /proc/1/cmdline"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy
@@ -167,6 +178,15 @@ services:
   web:
     build:
       context: ../apps/web
+      # Matches the Dockerfile's own ARG default. RANKSEO_API_ORIGIN
+      # below, at container-run time, has NO effect on the same-origin
+      # proxy - next.config.ts's rewrites() destination is baked into
+      # the build at `next build` time, not re-read at runtime. See
+      # apps/web/Dockerfile's build-stage comment; confirmed by actually
+      # running this image in a real multi-container stack and finding
+      # the proxy silently pointed at 127.0.0.1 instead of `api`.
+      args:
+        RANKSEO_API_ORIGIN: http://api:8000
     restart: unless-stopped
     environment:
       RANKSEO_API_ORIGIN: http://api:8000

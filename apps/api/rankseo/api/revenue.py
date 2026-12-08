@@ -5,6 +5,7 @@ forecasting, commercial opportunity scoring, and ROI reporting.
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Query, Request, Response, status
@@ -144,7 +145,10 @@ def get_attribution(
 ) -> list[CommercialPerformanceOut]:
     today = utcnow().date()
     results = page_commercial_performance(db, site=context.site, window_start=today - timedelta(days=window_days), window_end=today)
-    return [CommercialPerformanceOut(**r.__dict__) for r in results]
+    # PageCommercialPerformance is a slots=True dataclass - no instance
+    # __dict__ (the same bug pattern found and fixed in content.py and
+    # tasks.py's content_intelligence job).
+    return [CommercialPerformanceOut(**asdict(r)) for r in results]
 
 
 @router.post("/sites/{site_id}/revenue/forecast", response_model=RevenueForecastOut)

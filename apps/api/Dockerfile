@@ -25,7 +25,20 @@ RUN pip install --user -r requirements.lock
 
 FROM base AS runtime
 COPY --from=builder /root/.local /root/.local
-ENV PATH=/root/.local/bin:$PATH
+# PYTHONPATH, not just PATH: the runtime process runs as a non-root
+# user below (its own $HOME is /home/rankseo, not /root), so Python's
+# user-site-packages resolution would never find anything under
+# /root/.local on its own. PYTHONPATH alone is still not enough,
+# either - /root itself is 0700 (root-only), so a non-root user can't
+# even traverse into it to reach /root/.local regardless of
+# PYTHONPATH. Both of these were confirmed by actually running this
+# image, not assumed: the first attempt still raised
+# ModuleNotFoundError after adding PYTHONPATH alone, with
+# os.access('/root', os.X_OK) == False from inside the container as
+# the "rankseo" user.
+RUN chmod 755 /root && chmod -R a+rX /root/.local
+ENV PATH=/root/.local/bin:$PATH \
+    PYTHONPATH=/root/.local/lib/python3.12/site-packages
 
 # Least-privilege: the process does not need to be root.
 RUN useradd --create-home --shell /bin/false rankseo
