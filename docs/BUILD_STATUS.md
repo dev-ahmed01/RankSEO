@@ -1,15 +1,138 @@
 # RankSEO — build status
 
-Last updated: 2026-12-07 (sixth session — production readiness and
-Codex handoff, **complete**). Branch:
-`ops/production-readiness-and-handoff` (branched from
+Last updated: 2026-12-08 (eighth session — Batch 4, Phases 10-12,
+**complete**). Branch `feat/batch-4-phases-10-12` (from
 `feat/batch-3-phases-7-9`, PR #3, itself stacked on PR #2, itself
-stacked on PR #1). No code changes in this session — documentation and
-deployment configuration only, per this session's own brief. **None of
-PR #1, #2, or #3 has been merged or deployed**; Batch 4 has not been
-started.
+stacked on PR #1). **None of PR #1, #2, or #3 has been merged or
+deployed.** This session resumed from a prior usage-limited session
+that had committed Phase 10 and Phase 11 (`b40bf9f`, `1a2bd4a`) and left
+Phase 12 (billing/usage/admin/privacy) fully written but uncommitted,
+with web regression testing in progress. See
+`docs/BATCH_4_IMPLEMENTATION.md` for the full phase-by-phase overview.
 
-## Production readiness and Codex handoff (this session)
+## Batch 4 (Phases 10-12) — this session's resumption and completion
+
+**Starting state verified before any new work**: `git status` showed
+Phase 12's backend code, tests, migration, and `docs/BILLING.md`
+already written and untracked, plus modifications to `app.py`,
+`config.py`, `deps.py`, `models.py`, `schemas.py` wiring it in, and an
+unrelated-to-Phase-12 infrastructure change already in the working tree
+(the production Compose/Caddy files reworked to sit behind this VPS's
+existing shared Caddy instance instead of running a second one — see
+`infra/docker-compose.prod.yml`'s and `infra/Caddyfile`'s own header
+comments for the two possible wiring options, and
+`docs/PRODUCTION_DEPLOYMENT.md`). Nothing from that prior session's work
+was redone; this session verified it, found it complete and correct,
+and proceeded straight to full regression testing per this session's
+brief.
+
+**Full regression results, this session, in order**:
+
+1. **Backend**: `python -m pytest -q --ignore=tests/test_concurrency_postgres.py`
+   → **752 passed**, 0 failures (up from Batch 3's 700 — the 52 new
+   tests are Phase 10-12's). `ruff check rankseo tests scripts` → clean.
+2. **Migration replay and drift**: `alembic upgrade head` replayed the
+   full 11-migration chain from scratch cleanly; a fresh `alembic
+   revision --autogenerate` produced an empty (`pass`/`pass`) migration
+   — **zero drift**, confirmed and the throwaway revision file deleted.
+3. **Agency and subscription permission testing**: already covered by
+   `test_agency_platform.py` (7 tests, including
+   `test_different_agency_user_without_membership_sees_nothing` and
+   `test_agency_link_alone_does_not_grant_access` — the link table is
+   proven to never be a bypass of real `Membership` checks) and
+   `test_admin_and_privacy.py`'s platform-admin tests (admin access is
+   independent of workspace membership, in both directions). Reviewed
+   every Phase 10-12 route's authorization dependency directly
+   (`PlatformAdminDep`/`WorkspaceOwnerDep`/`SiteDep`/`SiteEditorDep`/
+   `WorkspaceDep`, consistently) — see `docs/BATCH_4_IMPLEMENTATION.md`
+   "Security review performed this session" for the full list.
+4. **Billing security and webhook validation**: `test_billing.py`
+   covers Stripe signature tampering (rejected), stale-timestamp replay
+   (rejected, 300-second window), valid-signature acceptance, exactly-
+   once webhook processing by `stripe_event_id`, and the structural
+   proof that activating a subscription never touches
+   `PublishingPolicy`. Confirmed both webhook routes
+   (`POST /billing/webhook`, `POST /sites/{id}/conversions/webhook`)
+   verify a cryptographic signature before any database write, since
+   neither can sit behind a browser-session dependency.
+5. **WordPress and Shopify integration validation**: Shopify is real,
+   tested backend code (`test_shopify_integration.py`, part of the 752)
+   against a mocked Admin API transport — **not** live-verified, no
+   Shopify Partner account exists in this environment, and this was not
+   claimed. The WordPress plugin (`packages/wordpress-connector/
+   rankseo-connector/`) was reviewed by reading its PHP source directly
+   (no PHP interpreter is available in this session's environment to
+   execute it) — the canonical-JSON key-sorting and Ed25519-verification
+   logic mirrors `packages/connector-sdk`'s already-tested TypeScript
+   implementation correctly by inspection, but this is **not** a
+   substitute for the live WordPress rehearsal `docs/WORDPRESS_CONNECTOR.md`
+   already says is required before packaging it — that gap is
+   unchanged, not newly discovered or newly closed this session.
+6. **Production Docker stack startup testing**: `docker compose -f
+   infra/docker-compose.prod.yml --env-file apps/api/.env config` was
+   run against a locally-generated, never-committed test `.env`
+   (production-shaped values: PostgreSQL URL, a real generated secret
+   key and Fernet key, `COOKIE_SECURE=true`, explicit trusted
+   hosts/origins) and **validated cleanly** — every service resolves,
+   every required variable is present, the dependency graph (`db` →
+   `migrate` → `api`/`worker`) is well-formed. Actually building and
+   starting the containers was **not possible this session**: the
+   Docker CLI is installed (`docker --version` → 29.9.3) but its daemon
+   was not running and no Docker Desktop backend process was reachable
+   to start it from within this session's environment. This is an
+   environment limitation of this session, recorded honestly rather
+   than skipped silently — re-run `docker compose ... up -d --build`
+   for real the next time a session has a live daemon, and record the
+   actual boot/healthcheck output here.
+7. **Backup and restore validation**: reviewed `infra/backup.sh` and
+   `infra/restore.sh` line by line against the documented behaviour
+   (`pg_dump`/`pg_restore` custom format, retention pruning, a required
+   typed `yes` confirmation before the destructive drop-and-recreate in
+   restore.sh, `PGPASSWORD` read from `.env` as documented in
+   `docs/PRODUCTION_DEPLOYMENT.md`, not `POSTGRES_PASSWORD` which `psql`
+   does not read). **Not executed live** — no running PostgreSQL
+   instance was available in this session (no Docker daemon, no native
+   `psql`/`pg_dump` on this machine). Same honest-gap treatment as item 6.
+8. **Final security assessment**: no new finding beyond what items 3-4
+   above already cover. The two externally-reachable unauthenticated
+   routes (both webhooks) verify a signature before trusting input; the
+   platform-admin surface is structurally independent of tenant
+   membership; agency cross-tenant access requires a real `Membership`
+   row, never just a link; usage-limit enforcement reads the live
+   subscription on every call rather than a cacheable value. Nothing in
+   this batch weakens any tenant-isolation guarantee from Phases 1-9.
+9. **Performance regression assessment**: the full 752-test backend
+   suite completed in ~120s, comparable to Batch 3's baseline — no
+   regression. No new multi-tenant-scale benchmark script exists for
+   Phase 10-12 specifically (unlike Phases 3/8, which have dedicated
+   page/query-scale benchmarks); the new hot paths this batch added
+   (`usage.increment`'s atomic upsert, the agency dashboard's per-client
+   aggregate-count loop) were reviewed by inspection rather than
+   measured at scale. The agency dashboard issues a small, fixed number
+   of count queries per visible client workspace — fine at the scale any
+   fixture here exercises, but genuinely O(clients), not yet benchmarked
+   at (say) 50+ linked clients. Flagged for the next session, consistent
+   with this project's own stated policy (`docs/BATCH_4_ROADMAP.md`):
+   measure before assuming the current approach needs to change.
+10. **Documentation, commits, push, CI**: `docs/BATCH_4_IMPLEMENTATION.md`
+    written this session (did not exist before); `docs/BILLING.md`
+    corrected (§12.7 named a planned `(marketing)` route-group path that
+    was never actually used — the real, committed page is
+    `apps/web/src/app/welcome/`); `README.md` env-var table and
+    documentation map updated for Stripe/billing. This file updated.
+    Committed and pushed — see the commit list below; CI status for the
+    pushed commit is in the final report, not asserted here from memory.
+
+**Known pre-existing condition, not a Batch 4 regression**: `apps/web`'s
+own `npm run lint` script is `tsc --noEmit`, not a real ESLint run — no
+`eslint.config.*` exists anywhere in this repository (`npx eslint .`
+fails with ESLint's own "couldn't find a config file" error). The
+previous session's checkpoint describing "ESLint passed" was this same
+`npm run lint` alias; `tsc --noEmit` run directly this session is
+genuinely clean. Setting up real ESLint was out of scope for a
+regression pass and was not started.
+
+## Production readiness and Codex handoff (prior session)
 
 No application code was changed this session — the brief was explicitly
 to prepare for production deployment and hand off to another agent, not

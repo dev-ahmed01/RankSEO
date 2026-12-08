@@ -4,14 +4,27 @@
 start with `AGENTS.md` instead** — it's the condensed, command-oriented
 version of everything below, written assuming zero prior context.
 
+**Batch 4 (Phases 10-12: revenue intelligence, agency/CMS connectors,
+billing) is now complete** — see `docs/BATCH_4_IMPLEMENTATION.md`. This
+is the last batch CLAUDE.md specifies; there is no Batch 5 brief to pick
+up. What remains is closing the honest gaps every batch's docs already
+name explicitly, not a new phase: live Google OAuth (GSC and GA4), a
+real Stripe test-mode account, a real Shopify Partner/development store,
+a real WordPress installation, and an actual (not just config-validated)
+production Docker stack boot plus a real backup/restore rehearsal — see
+`docs/BUILD_STATUS.md`'s Batch 4 section for exactly which of these were
+attempted and blocked by this session's own environment (no reachable
+Docker daemon, no PostgreSQL, no PHP interpreter) versus never attempted
+at all. `docs/FEATURE_COMPLETENESS.md` is the full register across every
+phase.
+
 Read `docs/BUILD_STATUS.md` first — it has the verified test results and
 the honest list of what's missing. This file is about *how the pieces fit
-together*, for whoever picks up Batch 4 (Phases 10-12, per CLAUDE.md) or
-finishes a Batch 1/2/3 gap first. Batch 3 (Phases 7-9: Technical SEO,
-Content/Internal Linking Intelligence, Competitor/Geographic/AI Search
-Intelligence) is complete — see `docs/BATCH_3_IMPLEMENTATION.md` for its
-own overview and the "Batch 3 orientation" section below for what a
-Batch 4 agent specifically needs to know before touching this code.
+together*. Batch 3 (Phases 7-9: Technical SEO, Content/Internal Linking
+Intelligence, Competitor/Geographic/AI Search Intelligence) is complete
+— see `docs/BATCH_3_IMPLEMENTATION.md` for its own overview and the
+"Batch 3 orientation" section below for what a later agent needs to know
+before touching that code.
 
 **Production readiness and Customer Zero handoff** (merge sequence,
 Docker Compose + Caddy deployment, backups/restore/rollback, Google
