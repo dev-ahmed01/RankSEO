@@ -46,7 +46,37 @@ class RankSEO_Hooks
     private function current_url()
     {
         global $wp;
-        return home_url(add_query_arg(array(), $wp->request));
+        $request = $wp->request;
+
+        // $wp->request is only populated under a pretty (path-based)
+        // permalink structure - WordPress's own default "Plain" structure
+        // (query-string URLs like /?p=123) leaves it empty for every
+        // single page, not just the front page. Without this check, every
+        // page on a plain-permalinks site would resolve to the exact same
+        // lookup key as the homepage, silently applying the homepage's
+        // override everywhere - confirmed by fetching and applying a
+        // real, signed manifest against a genuine WordPress install under
+        // default permalinks and finding a second, distinct page wrongly
+        // receive the front page's title and description.
+        if ($request === '' && !is_front_page()) {
+            $query = isset($_SERVER['QUERY_STRING']) ? $_SERVER['QUERY_STRING'] : '';
+            return home_url('/' . ($query !== '' ? '?' . $query : ''));
+        }
+
+        $url = home_url(add_query_arg(array(), $request));
+        // RankSEO's own URL normaliser (rankseo/crawl/urls.py::normalise_url)
+        // sets an empty path to "/" - every homepage URL in a manifest is
+        // therefore always stored WITH a trailing slash. home_url() for the
+        // homepage's empty $wp->request produces no trailing slash at all,
+        // so without this the homepage could never match a real manifest
+        // entry - confirmed the same way as above. Only the homepage is
+        // affected: a non-empty $request is left exactly as WordPress
+        // produces it, matching RankSEO's own normaliser, which never
+        // forces a trailing slash onto a real path.
+        if ($request === '') {
+            $url = trailingslashit($url);
+        }
+        return $url;
     }
 
     private function overridden_entry()
