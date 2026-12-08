@@ -4,14 +4,60 @@
 start with `AGENTS.md` instead** — it's the condensed, command-oriented
 version of everything below, written assuming zero prior context.
 
+**Batch 4 (Phases 10-12: revenue intelligence, agency/CMS connectors,
+billing) is now complete** — see `docs/BATCH_4_IMPLEMENTATION.md`. This
+is the last batch CLAUDE.md specifies; there is no Batch 5 brief to pick
+up.
+
+**A tenth session, once Docker Desktop became available, closed the
+two biggest remaining gaps for real**: the production stack was
+actually built and run locally against real PostgreSQL (not just
+config-validated), finding and fixing 5 real bugs no prior session
+could have caught without a working Docker daemon (see
+`docs/BUILD_STATUS.md`'s tenth session) — most importantly, **every
+containerized deployment of this app before that session was silently
+broken** (the web container's same-origin API proxy pointed at the
+wrong host, and the api/worker containers couldn't import any
+third-party package at all once running as their intended non-root
+user). The WordPress connector was also genuinely runtime-tested for
+the first time, against a real disposable WordPress+PHP+MySQL stack,
+finding and fixing two real URL-matching bugs — see
+`docs/WORDPRESS_CONNECTOR.md`.
+
+**An eleventh session closed every one of those remaining runtime gaps
+except live third-party credentials**: the real production Compose file
+was built and run in isolation end to end (finding and permanently
+fixing the internal web→api `TrustedHostMiddleware` host-header gap at
+the code level, not just in docs), the full connector publish/rollback/
+replay-protection cycle was run against a real demo page end to end, and
+Yoast SEO and Rank Math were each installed fresh and tested
+independently against a real WordPress instance — finding and fixing a
+genuine Rank Math compatibility bug along the way (its own frontend head
+pipeline never fires until its setup wizard is completed, so RankSEO's
+old `defined('RANK_MATH_VERSION')`-based fallback-suppression logic
+silently produced zero meta description tags; replaced with an
+output-buffered fallback that checks what was *actually* rendered,
+regardless of which SEO plugin is active or how far its setup has
+progressed). See `docs/BUILD_STATUS.md`'s eleventh session for the full
+detail, measured idle-vs-active resource figures, and PR #5's merge
+status. **See this session's final chat report for the exact
+branch/commit SHAs** rather than this file, to avoid staleness.
+
+What remains, honestly: live Google OAuth (GSC and GA4), a real Stripe
+test-mode account, and a real Shopify Partner/development store — none
+of these have live credentials in any session's environment so far, and
+none were tested. The WordPress plugin's PHP has still never run outside
+this project's own temporary Docker test containers (no persistent PHP
+environment exists in any session's environment).
+`docs/FEATURE_COMPLETENESS.md` is the full register across every phase.
+
 Read `docs/BUILD_STATUS.md` first — it has the verified test results and
 the honest list of what's missing. This file is about *how the pieces fit
-together*, for whoever picks up Batch 4 (Phases 10-12, per CLAUDE.md) or
-finishes a Batch 1/2/3 gap first. Batch 3 (Phases 7-9: Technical SEO,
-Content/Internal Linking Intelligence, Competitor/Geographic/AI Search
-Intelligence) is complete — see `docs/BATCH_3_IMPLEMENTATION.md` for its
-own overview and the "Batch 3 orientation" section below for what a
-Batch 4 agent specifically needs to know before touching this code.
+together*. Batch 3 (Phases 7-9: Technical SEO, Content/Internal Linking
+Intelligence, Competitor/Geographic/AI Search Intelligence) is complete
+— see `docs/BATCH_3_IMPLEMENTATION.md` for its own overview and the
+"Batch 3 orientation" section below for what a later agent needs to know
+before touching that code.
 
 **Production readiness and Customer Zero handoff** (merge sequence,
 Docker Compose + Caddy deployment, backups/restore/rollback, Google

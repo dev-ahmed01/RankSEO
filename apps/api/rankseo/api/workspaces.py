@@ -6,6 +6,7 @@ from fastapi import APIRouter, status
 from sqlalchemy import func, select
 
 from ..audit import record_audit
+from ..billing.usage import UsageLimitExceeded, check_standing_limit
 from ..db import utcnow
 from ..deps import (
     CsrfPrincipalDep,
@@ -163,6 +164,15 @@ def invite_member(
     ).scalar_one_or_none()
     if existing is not None:
         raise api_error(409, "already_a_member", "That person is already in this workspace.")
+
+    current_members = db.execute(select(func.count(Membership.id)).where(Membership.workspace_id == context.id)).scalar_one()
+    try:
+        check_standing_limit(db, context.id, "max_team_members", current_members)
+    except UsageLimitExceeded as exc:
+        raise api_error(
+            402, "plan_limit_exceeded",
+            f"This workspace's plan allows up to {exc.limit} team member(s); it already has {exc.current}. Upgrade the plan to add another.",
+        ) from exc
 
     membership = Membership(workspace_id=context.id, user_id=user.id, role=payload.role)
     db.add(membership)

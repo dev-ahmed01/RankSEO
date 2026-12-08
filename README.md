@@ -96,6 +96,8 @@ complete annotated template. The ones you actually need to set:
 | `RANKSEO_ALLOWED_ORIGINS` | `http://localhost:3000` | Comma-separated. Must all be `https://` in production |
 | `RANKSEO_TRUSTED_HOSTS` | `*` | Comma-separated. Must be explicit hostnames in production |
 | `RANKSEO_GOOGLE_CLIENT_ID` / `_SECRET` / `_REDIRECT_URI` | *(empty)* | See [Setting up Google Search Console](#setting-up-google-search-console) |
+| `RANKSEO_STRIPE_SECRET_KEY` / `_WEBHOOK_SECRET` | *(empty)* | Phase 12 billing. Blank means `/billing/checkout` fails closed with a clear `stripe_error`; no plan is ever activated without a verified webhook. See `docs/BILLING.md` |
+| `RANKSEO_BILLING_SUCCESS_URL` / `_CANCEL_URL` | `localhost:3000/settings/billing?...` | Where Stripe Checkout redirects after payment; set to the real domain in production |
 
 Run `.venv/Scripts/python -m rankseo.cli check-config` at any time to see
 exactly what would fail if you flipped `RANKSEO_ENV=production` right now —
@@ -230,6 +232,20 @@ transport (32 tests in `apps/api/tests/test_google_contract.py`). See
   [`docs/EXPERIMENTATION_ENGINE.md`](docs/EXPERIMENTATION_ENGINE.md) and
   [`docs/LEARNING_ENGINE.md`](docs/LEARNING_ENGINE.md) for each phase's
   own detailed design doc.
+- [`docs/BATCH_3_IMPLEMENTATION.md`](docs/BATCH_3_IMPLEMENTATION.md) —
+  Batch 3 (Phases 7-9: technical SEO, content/linking, competitor/geo/AI
+  search intelligence) overview and per-phase docs it links.
+- [`docs/BATCH_4_IMPLEMENTATION.md`](docs/BATCH_4_IMPLEMENTATION.md) —
+  Batch 4 (Phases 10-12: revenue intelligence, agency/CMS connectors,
+  billing) overview;
+  [`docs/REVENUE_INTELLIGENCE.md`](docs/REVENUE_INTELLIGENCE.md),
+  [`docs/AGENCY_PLATFORM.md`](docs/AGENCY_PLATFORM.md),
+  [`docs/WORDPRESS_CONNECTOR.md`](docs/WORDPRESS_CONNECTOR.md),
+  [`docs/SHOPIFY_INTEGRATION.md`](docs/SHOPIFY_INTEGRATION.md) and
+  [`docs/BILLING.md`](docs/BILLING.md) for each phase's own detail.
+- [`docs/PRODUCTION_DEPLOYMENT.md`](docs/PRODUCTION_DEPLOYMENT.md) —
+  the actual VPS deployment walkthrough (this project's own shared-Caddy
+  topology, secrets, backup/restore).
 
 ## Product constraints (from the build contract)
 

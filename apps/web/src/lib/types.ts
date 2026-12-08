@@ -1197,3 +1197,54 @@ export interface AiVisibilityObservation {
   limitations: string | null;
   created_at: string;
 }
+
+// -------------------------------------------------------------------- Phase 10: revenue
+export interface CommercialPerformance {
+  page_id: string;
+  page_url: string;
+  organic_sessions: number;
+  organic_conversions: number;
+  qualified_conversions: number;
+  conversion_rate: number | null;
+  revenue: number | null;
+  revenue_per_organic_session: number | null;
+  search_clicks: number;
+  search_impressions: number;
+  data_coverage_days: number;
+}
+
+export interface RevenueForecast {
+  id: string;
+  site_id: string;
+  is_provisional: boolean;
+  coverage: Record<string, unknown>;
+  scenarios: Record<string, { projected_clicks: number; projected_conversions: number | null; projected_revenue: number | null; confidence: string; currency: string | null }>;
+  assumptions: Record<string, unknown>;
+  rule_version: string;
+  created_at: string;
+}
+
+export interface ConversionEvent {
+  id: string;
+  site_id: string;
+  external_id: string;
+  source: string;
+  conversion_type: string;
+  is_qualified: boolean;
+  occurred_at: string;
+  page_url: string | null;
+  page_id: string | null;
+  value: number | null;
+  currency: string | null;
+  created_at: string;
+}
+
+export interface Plan {
+  id: string;
+  code: string;
+  name: string;
+  monthly_price_cents: number | null;
+  currency: string;
+  limits: Record<string, number>;
+  features: string[];
+}

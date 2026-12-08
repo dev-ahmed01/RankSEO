@@ -1,10 +1,15 @@
-# Feature completeness register (Phases 1-9)
+# Feature completeness register (Phases 1-12)
 
-A transparent audit of CLAUDE.md's Phase 1-9 requirements against what
-is actually implemented, as of PR #3. Compiled from every phase doc's
-own "deferred"/"not implemented" sections — cross-check against those
-docs if a line here seems to need more detail than fits in one row.
-Status definitions: **Done** = implemented and tested; **Partial** =
+A transparent audit of CLAUDE.md's Phase 1-12 requirements against what
+is actually implemented. Originally compiled as of PR #3 (Phases 1-9);
+updated for Batch 4 (Phases 10-12, `feat/batch-4-phases-10-12`) rather
+than left to go stale, since several rows below were written when
+revenue attribution, agency accounts, and CMS adapters were still
+future work and are now real, tested code — see
+`docs/BATCH_4_IMPLEMENTATION.md`. Compiled from every phase doc's own
+"deferred"/"not implemented" sections — cross-check against those docs
+if a line here seems to need more detail than fits in one row. Status
+definitions: **Done** = implemented and tested; **Partial** =
 implemented but with a known, real gap; **Deferred** = not built,
 reasoned about explicitly, not silently skipped.
 
@@ -29,10 +34,14 @@ reasoned about explicitly, not silently skipped.
 | Geographic entities, local SEO readiness | 9 | |
 | GEO/AEO readiness (reuses Phase 7/8 evidence) | 9 | |
 | AI visibility observations (user-supplied) | 9 | |
+| Revenue attribution (reuses Phase 6's experiment engine), GA4 integration (reuses Phase 2's OAuth stack), conversion-goal qualification mapping, forecasting with explicit confidence labelling | 10 | 52 tests across all Phase 10-12 files |
+| Agency accounts (reuses Phase 1's membership model — no parallel tenancy), WordPress connector adapter (reuses Phase 5's manifest protocol), Shopify integration (documented push exception — see `docs/SHOPIFY_INTEGRATION.md`) | 11 | |
+| Billing/subscriptions (plans as data, not code), Stripe webhook handling with idempotent processing, server-side usage metering, platform admin surface, privacy export/deletion-request | 12 | |
 
-**700 backend tests, 3 PostgreSQL concurrency tests, 16 connector-SDK
-tests, 22 web tests all pass** as of PR #3's last commit. See
-`docs/BUILD_STATUS.md` for the exact command output.
+**769 backend tests, 3 PostgreSQL concurrency tests (re-run live this
+session), 16 connector-SDK tests, 22 web tests all pass — 810 total**
+as of the eleventh session's final runtime acceptance pass. See
+`docs/BUILD_STATUS.md`'s eleventh session for the exact command output.
 
 ## Partially implemented (real, working, with a specific known gap)
 
@@ -50,10 +59,10 @@ tests, 22 web tests all pass** as of PR #3's last commit. See
 
 | Area | Reason | Where documented |
 |---|---|---|
-| WordPress/Shopify/other CMS connector adapters | Manifest protocol is adapter-agnostic by design; only the Next.js/Node SSR example is wired up — CLAUDE.md's own "extensible adapters for future..." wording scoped this out of Batches 1-3 | `docs/PUBLISHING_SECURITY.md`, `docs/BATCH_4_ROADMAP.md` (Phase 11) |
+| Other CMS connector adapters beyond WordPress/Shopify (Wix, Squarespace, Webflow, etc.) | The manifest protocol is adapter-agnostic by design (proven twice now — once by the Node SDK, once by the WordPress plugin); a third adapter is additional, bounded work, not architecture work | `docs/WORDPRESS_CONNECTOR.md`, `docs/SHOPIFY_INTEGRATION.md` |
 | Automated AI-platform visibility scraping | CLAUDE.md explicitly forbids scraping restricted consumer AI interfaces; observations are user-supplied only by design, not a stopgap | `docs/AI_SEARCH_INTELLIGENCE.md` |
-| Revenue/conversion attribution or forecasting | No conversion data exists anywhere in this system; CLAUDE.md forbids inventing revenue estimates without real conversion data | `docs/BATCH_4_ROADMAP.md` (Phase 10) |
-| Agency accounts, billing/subscription management | Out of this product's current scope entirely — no multi-customer-account model, no payment processing anywhere in the codebase | `docs/BATCH_4_ROADMAP.md` (Phases 11-12) |
+| Conversion-data CSV import as a dedicated endpoint | GA4 sync and the authenticated webhook both feed `ConversionEvent` today; a CSV path mirroring Phase 2.5's GSC import rigor (schema, preview, rejection report) was not built this batch | `docs/REVENUE_INTELLIGENCE.md` §10.2 |
+| Account-deletion purge execution | The request/14-day-grace-period/cancel mechanism and its audit trail exist and are tested; the scheduled job that actually reads due `AccountDeletionRequest` rows and deletes the workspace's data was not wired up this batch | `docs/BILLING.md` §12.6 |
 | Redis/Celery, a distributed rate limiter or lock service | Deliberate architecture deviation for a modest-VPS deployment — a DB-polling job queue (`jobs.py`) and `SELECT ... FOR UPDATE` row locks (PostgreSQL) do the same job without the extra infrastructure | `docs/architecture.md`, `docs/CONCURRENCY_HARDENING.md` |
 
 ## External dependencies (not fixable by writing more code)
@@ -70,6 +79,49 @@ tests, 22 web tests all pass** as of PR #3's last commit. See
 - **A real Google Business Profile API credential**, if local SEO
   readiness is ever extended to read live GBP data instead of only this
   site's own verified profile + crawled pages.
+- **A live Google Analytics 4 property** — GA4 sync reuses Phase 2's
+  already-tested OAuth stack but has never itself connected to a real
+  property. See `docs/REVENUE_INTELLIGENCE.md` §10.1.
+- **A real Stripe account (test mode is enough)** — webhook handling and
+  Checkout Session creation are contract-tested against Stripe's
+  documented shapes, never against an actual Stripe sandbox. See
+  `docs/BILLING.md`.
+- **A real Shopify Partner account and development store** — the Admin
+  API integration is contract-tested against a mocked transport only.
+  See `docs/SHOPIFY_INTEGRATION.md`.
+- ~~A real WordPress installation~~ — **done, including Yoast/Rank
+  Math/pretty permalinks/rollback**: a genuine, disposable WordPress +
+  PHP 8.2 + MySQL Docker environment was built and the connector plugin
+  was runtime-tested against it for real — activation, real
+  signed-manifest fetch/verify against the real Python backend, metadata
+  application, native fallback, offline behaviour, credential
+  revocation, pretty permalinks on a hierarchical page, and Yoast SEO
+  29.0 and Rank Math 1.0.283 each installed fresh and tested
+  independently. Three real bugs were found and fixed across sessions:
+  two URL-matching bugs (tenth session) and, this session, a genuine
+  Rank Math compatibility gap (its own frontend head pipeline never
+  fires until its setup wizard is completed, which silently produced
+  zero meta description tags under the plugin's old
+  `defined('RANK_MATH_VERSION')`-based logic; fixed with an
+  output-buffered fallback that checks actual rendered output instead).
+  A full connector publish/rollback/replay-protection cycle was also run
+  against a real demo page end to end this session. See
+  `docs/WORDPRESS_CONNECTOR.md` and `docs/BUILD_STATUS.md`'s eleventh
+  session.
+- ~~A running Docker daemon and a live PostgreSQL instance~~ /
+  ~~`infra/docker-compose.prod.yml` itself~~ — **done**: the dev-shaped
+  `compose.yaml` stack was built and runtime-validated in the tenth
+  session (3 real Docker/runtime bugs fixed — see `docs/BUILD_STATUS.md`
+  tenth session), and this session separately built and ran the actual
+  production-shaped `infra/docker-compose.prod.yml` in an isolated
+  project, finding and permanently fixing a real internal web→api
+  `TrustedHostMiddleware` host-header gap. All 11 migrations replayed
+  against real Postgres with zero drift (re-confirmed again this
+  session after a new migration), the 3 real-PostgreSQL concurrency
+  tests passed for real, and `infra/backup.sh`/`infra/restore.sh` were
+  both actually run against each compose file in their respective
+  sessions — a real backup, restored into a separate disposable
+  database, and verified matching the source.
 
 ## Production risks worth knowing before going live
 

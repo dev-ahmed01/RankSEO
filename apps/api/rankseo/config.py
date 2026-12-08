@@ -92,6 +92,29 @@ class Settings(BaseSettings):
     gsc_final_data_lag_days: int = 3
     gsc_reconcile_days: int = 7
 
+    # --- google analytics 4 (Phase 10) ---
+    # Reuses the same Google Cloud OAuth client as Search Console
+    # (google_client_id/secret above) - GA4 is a separate, additional
+    # scope grant with its own callback path and its own
+    # IntegrationConnection row (provider="google_analytics"), not a
+    # second Google Cloud project.
+    ga4_redirect_uri: str = "http://localhost:8000/api/v1/integrations/ga4/callback"
+    ga4_scope: str = "https://www.googleapis.com/auth/analytics.readonly"
+    ga4_api_base: str = "https://analyticsdata.googleapis.com/v1beta"
+    ga4_admin_api_base: str = "https://analyticsadmin.googleapis.com/v1beta"
+    ga4_backfill_days: int = 90
+
+    # --- shopify (Phase 11.5) ---
+    shopify_client_id: str = ""
+    shopify_client_secret: str = ""
+    shopify_redirect_uri: str = "http://localhost:8000/api/v1/integrations/shopify/callback"
+
+    # --- billing (Phase 12.2) ---
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    billing_success_url: str = "http://localhost:3000/settings/billing?status=success"
+    billing_cancel_url: str = "http://localhost:3000/settings/billing?status=cancelled"
+
     # --- imports ---
     import_max_bytes: int = 25_000_000
     import_max_rows: int = 500_000
@@ -112,6 +135,27 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
+
+    @model_validator(mode="after")
+    def _always_trust_the_internal_api_hostname(self) -> Settings:
+        """"api" is the fixed, literal Docker Compose service name every
+        one of this project's own compose files uses for the backend -
+        web's same-origin proxy always calls http://api:8000/..., so
+        Starlette's TrustedHostMiddleware always sees Host: api for that
+        internal call, never the public domain. Confirmed by actually
+        running the real production compose config end to end: every
+        dashboard page load failed with "Invalid host header" until
+        "api" was added to RANKSEO_TRUSTED_HOSTS. api itself is never
+        directly internet-facing in any compose file here (no host port
+        published), so trusting this one fixed, internal-network-only
+        name does not widen what an external request can spoof - it
+        just stops a single easy-to-miss operator step from silently
+        breaking the entire frontend. A no-op when "*" is already
+        allowed.
+        """
+        if self.trusted_hosts and "*" not in self.trusted_hosts and "api" not in self.trusted_hosts:
+            self.trusted_hosts = [*self.trusted_hosts, "api"]
+        return self
 
     @model_validator(mode="after")
     def _fail_closed_in_production(self) -> Settings:

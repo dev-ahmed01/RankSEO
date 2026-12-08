@@ -219,3 +219,86 @@ future batch should extend this code:
   real Google Cloud credentials exist in this environment. Recorded as
   an outstanding external dependency, never claimed as tested. No new
   external credential dependency was added by this batch.
+
+## Batch 4 completion record (Phases 10-12, final planned batch)
+
+Added after Batch 4 was implemented, as a permanent record alongside
+the briefs above — nothing above this section was changed or removed.
+This is the last batch CLAUDE.md specifies (Phases 1-12); there is no
+Batch 5 brief.
+
+Branch `feat/batch-4-phases-10-12` (from `feat/batch-3-phases-7-9`, PR
+#3, unmerged). Spanned two sessions: the first wrote
+`docs/BATCH_4_ROADMAP.md` (specification only, per that session's own
+brief), then a later session implemented Phase 10 (`b40bf9f`) and Phase
+11 (`1a2bd4a`) and wrote Phase 12 in full before hitting a usage limit
+with it uncommitted; this session verified that uncommitted work,
+found it complete and correct, ran a full regression pass, and
+committed it. Full detail: `docs/BATCH_4_IMPLEMENTATION.md` (overview),
+`docs/REVENUE_INTELLIGENCE.md`, `docs/AGENCY_PLATFORM.md`,
+`docs/WORDPRESS_CONNECTOR.md`, `docs/SHOPIFY_INTEGRATION.md`,
+`docs/BILLING.md`, `docs/BUILD_STATUS.md`, `docs/HANDOFF.md`,
+`docs/FEATURE_COMPLETENESS.md`.
+
+Decisions worth recording here specifically, because they shape how any
+future work should extend this code:
+
+- **Billing never touches publishing.** `rankseo/billing/
+  subscriptions.py` imports nothing from `rankseo.publish`, in either
+  direction, and a passing test checks the import graph directly
+  (`test_subscriptions_module_never_imports_publish_package`) rather
+  than relying on convention. Activating a subscription is proven, by a
+  second test that re-reads the database after a full webhook round
+  trip, to never change a site's `PublishingPolicy.mode` — Monitor Only
+  stays the default regardless of commercial state, the single
+  guarantee this whole phase existed to prove.
+- **Plans are data, never code.** `Plan.limits`/`Plan.features` are JSON
+  columns seeded by `seed_default_plans()` (idempotent); there is no
+  `if plan == "growth"` branch anywhere in the enforcement path. Usage
+  enforcement (`rankseo/billing/usage.py`) always reads the workspace's
+  live subscription, never a cached value, and treats a metric with no
+  configured limit as unbounded by design, not a missing signal
+  defaulting to zero.
+- **Agency accounts add no parallel tenancy model.** `AgencyClientLink`
+  is bookkeeping (which client workspaces an agency is linked to); it
+  is never, by itself, an access grant. Every read in
+  `rankseo/api/agency.py` re-derives the actually-visible client set by
+  joining the link table against the requesting user's own real
+  `Membership` row in each client workspace — proven directly by
+  `test_different_agency_user_without_membership_sees_nothing`.
+- **Shopify is a documented, narrow exception to Phase 5's pull model,
+  not a weakening of it.** Every other connector (Next.js/Node,
+  WordPress) works by the customer's own server polling a signed
+  manifest; Shopify's platform does not allow that from inside a
+  storefront theme, so `rankseo/integrations/shopify_publish.py` pushes
+  through Shopify's own OAuth-granted Admin API token instead — and
+  writes only the two documented SEO metafields, never product content
+  or an arbitrary metafield. See `docs/SHOPIFY_INTEGRATION.md` for the
+  full reasoning; this was a deliberate, scoped decision, not a silent
+  departure from the strict-pull design the rest of the codebase keeps.
+- **The WordPress connector mirrors `packages/connector-sdk` exactly**
+  (same Ed25519-over-canonical-JSON scheme, same strictly-increasing-
+  version replay protection, same poll-never-per-request model via
+  WP-Cron) but has never been executed — no PHP interpreter existed in
+  any session that wrote or reviewed it. Recorded honestly as
+  reasoned-through-but-unverified, not tested, in
+  `docs/WORDPRESS_CONNECTOR.md`.
+- **752 backend tests pass** (700 inherited from Batch 3 + 52 new
+  across `test_revenue_intelligence.py`, `test_agency_platform.py`,
+  `test_shopify_integration.py`, `test_billing.py`,
+  `test_admin_and_privacy.py`), alongside 16 connector-SDK tests and 22
+  web-frontend tests, 0 Alembic migration drift across four new
+  migrations (replayed from scratch as part of the full 11-migration
+  chain), ruff clean, `tsc --noEmit` clean, `next build` clean for all
+  23 routes. The 3 real-PostgreSQL concurrency tests from Batch 2.1
+  were not re-run live this session (no code they cover changed).
+- **Four things were validated only up to what this session's
+  environment allowed, not claimed beyond that**: live Google OAuth
+  (GSC and now GA4), a real Stripe/Shopify/WordPress credential or
+  installation, and an actual (not just config-validated) Docker
+  production stack boot with a real backup/restore rehearsal — the
+  Docker daemon was not reachable and no PostgreSQL/PHP interpreter was
+  available in this session's environment. `docker compose config`
+  against a locally-generated, never-committed test `.env` did validate
+  cleanly. See `docs/BUILD_STATUS.md`'s Batch 4 section for the exact
+  breakdown of what was attempted and blocked versus never attempted.

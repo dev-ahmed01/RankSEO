@@ -8,6 +8,7 @@ from fastapi import APIRouter, status
 from sqlalchemy import func, select
 
 from ..audit import record_audit
+from ..billing.usage import UsageLimitExceeded, check_standing_limit
 from ..crawl.urls import UrlError, build_url_prefix, origin_of, property_key_for
 from ..db import utcnow
 from ..deps import (
@@ -122,6 +123,16 @@ def create_site(payload: CreateSiteRequest, context: WorkspaceCsrfDep, db: Sessi
     ).scalar_one_or_none()
     if existing is not None:
         raise api_error(409, "site_already_registered", "That URL prefix is already registered here.")
+
+    current_sites = db.execute(select(func.count(Site.id)).where(Site.workspace_id == context.id)).scalar_one()
+    try:
+        check_standing_limit(db, context.id, "max_sites", current_sites)
+    except UsageLimitExceeded as exc:
+        raise api_error(
+            402, "plan_limit_exceeded",
+            f"This workspace's plan allows up to {exc.limit} site(s); it already has {exc.current}. Upgrade the plan to register another.",
+            field="workspace_id",
+        ) from exc
 
     site = Site(
         workspace_id=context.id,

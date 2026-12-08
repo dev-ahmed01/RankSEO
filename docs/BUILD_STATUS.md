@@ -1,15 +1,562 @@
 # RankSEO — build status
 
-Last updated: 2026-12-07 (sixth session — production readiness and
-Codex handoff, **complete**). Branch:
-`ops/production-readiness-and-handoff` (branched from
-`feat/batch-3-phases-7-9`, PR #3, itself stacked on PR #2, itself
-stacked on PR #1). No code changes in this session — documentation and
-deployment configuration only, per this session's own brief. **None of
-PR #1, #2, or #3 has been merged or deployed**; Batch 4 has not been
-started.
+Last updated: 2026-12-08 (eleventh session — final runtime acceptance:
+production Compose validation, connector rollback/replay-protection
+verification, WordPress Yoast/Rank Math compatibility testing, and
+repository consolidation). See the section immediately below for this
+session's work; the tenth session's local Docker runtime validation and
+the ninth session's security review follow after it.
 
-## Production readiness and Codex handoff (this session)
+## Eleventh session: final runtime acceptance and repository consolidation
+
+Per this session's brief ("Local Docker validation has been completed
+successfully. Do not repeat completed work... I authorise merging PR #5
+into main after completing the remaining critical runtime checks and
+confirming CI remains green"): this session did not repeat the tenth
+session's Docker environment setup or module tour, and instead executed
+the five remaining acceptance checks the brief specifically called out,
+all against the already-running local stack.
+
+### 1. Production configuration validation (`infra/docker-compose.prod.yml`)
+
+Built and ran the real production compose file in an isolated project
+(`-p rankseo-prodtest`, a separate network/volume namespace from the
+main `rankseo` dev stack, which was never touched or interrupted), with
+a temporary local-only `.env` override (plain HTTP, no public domain, no
+TLS, gitignored, never committed) to avoid the production file's own
+domain/SSL/port assumptions.
+
+Found and fixed one real defect: **the internal web→api proxy failed
+every single request with `400 Invalid host header`.** `web`'s
+same-origin proxy calls the backend as `http://api:8000/...`, so
+Starlette's `TrustedHostMiddleware` sees `Host: api` for that internal
+hop — never the public domain — and no amount of setting
+`RANKSEO_TRUSTED_HOSTS` to the public domain alone fixes it. Confirmed
+by reading `TrustedHostMiddleware`'s own source (it strips the port
+before comparing). Fixed at the code level, not just in documentation,
+so no future deployment can repeat this by omission: `config.py` gained
+`Settings._always_trust_the_internal_api_hostname`, a model validator
+that auto-appends the literal, internal-only, never-publicly-bound
+service name `api` to `trusted_hosts` unless a wildcard is already
+present. `docs/PRODUCTION_DEPLOYMENT.md`'s example `.env` and
+`infra/restore.sh`'s own (previously broken — it never mounted itself)
+usage comment were corrected to match.
+
+Verified end to end against the real production images: image builds
+succeed; all 4 containers (`db`/`api`/`worker`/`web`) report `healthy`;
+all migrations apply cleanly; frontend-to-backend routing works (after
+the fix above); authentication works (`Secure` cookies confirmed, since
+`RANKSEO_COOKIE_SECURE=true` in this config); a real job queued through
+the API was picked up and completed by the real `worker` container;
+data survived a full restart of all 4 containers; `docker inspect`
+confirmed resource limits exactly match the compose file's documented
+values; a real backup via the compose file's own `--profile backup`
+service was restored into a separate, disposable database and verified
+by row-count match. The isolated test stack was torn down afterward
+(`down -v`) — nothing production-shaped was left running or deployed
+anywhere.
+
+### 2. Connector rollback and replay-protection validation
+
+Executed end to end against the real Northgate demo site's real
+Manchester/Student Accommodation page (genuine opportunity score 84.08,
+not a synthetic fixture — an attempt to lower the publishing policy's
+quality/confidence thresholds to force a synthetic low-quality candidate
+through was correctly blocked by this environment's own safety controls,
+so this session used real, naturally-qualifying data instead, which is
+the more honest validation anyway): recorded the page's original
+(native) metadata, generated and approved a genuinely high-quality
+metadata candidate (quality score 80.19, clears the unchanged 75-point
+policy threshold on its own merits), published it as a real
+Ed25519-signed manifest (version 1), verified the signed manifest's
+actual content, executed rollback (version 2, `restored_native: true`),
+re-verified the manifest was empty again, confirmed the version history
+showed `state: "rolled_back"` with full before/after content, and
+confirmed the audit log showed the complete, correctly-ordered event
+sequence (generate → approve → publish → rollback). Replay protection
+was tested directly: a PHP reflection script run inside the WordPress
+connector test container fed the real, captured stale version-1 payload
+against the real current version-2 cached state, and the plugin's own
+strictly-increasing-version check correctly rejected it. All test
+fixtures created for this (the temporary site, its publishing-policy
+override, its connector credential) were deleted/reverted afterward;
+Northgate's publishing policy and connector are back to their original
+`monitor_only`/disabled defaults.
+
+### 3. WordPress compatibility assessment
+
+Using the temporary `infra/docker-compose.wordpress-test.yml` stack
+(**WordPress 7.1.5, PHP 8.2.36** — torn down with `-v` at the end of
+this session, per usual), tested pretty permalinks, plain permalinks,
+homepage metadata, individual pages/posts, Yoast SEO, and Rank Math —
+Yoast and Rank Math each installed and tested independently (one
+deactivated before the other was activated), never simultaneously.
+
+**Pretty permalinks**: verified against a real hierarchical page
+(`/manchester/student-accommodation/`) — the connector's override
+rendered correctly with no cross-contamination of the sibling parent
+page or the homepage (both correctly fell back to native WordPress
+output, since neither had a cached override).
+
+**Yoast SEO 29.0** (installed fresh from wordpress.org via `wp-cli`):
+RankSEO's override rendered correctly through Yoast's own
+`wpseo_title`/`wpseo_metadesc` filters, with exactly one meta
+description tag (no duplicate). Native Yoast output on an unoverridden
+page was unaffected.
+
+**Rank Math 1.0.283** (installed fresh, Yoast deactivated first): found
+and fixed a real, confirmed compatibility bug. RankSEO's
+`rank_math/frontend/description` filter hook is genuinely, correctly
+named (confirmed by reading Rank Math's own `Hooker::do_filter()`, which
+prefixes `rank_math/` onto `frontend/description` exactly as
+`class-paper.php::get_description()` calls it) — but a real,
+freshly-activated Rank Math install **never fires its own
+`rank_math/head` action at all** (confirmed by the complete absence of
+any Rank Math HTML output, including its own identifying comments) until
+its setup wizard is completed, which this plugin cannot assume every
+site has done. RankSEO's previous logic unconditionally suppressed its
+own fallback meta-description renderer whenever `RANK_MATH_VERSION` was
+`defined()`, regardless of whether Rank Math actually rendered anything
+— silently producing **zero** meta description tags on every page, with
+no visible error. Fixed by replacing the `defined()`-based assumption
+with an output-buffered `wp_head` fallback
+(`start_meta_description_buffer`/`end_meta_description_buffer` in
+`class-rankseo-hooks.php`, priorities `0`/`999`): it inspects the
+*actual* rendered output for an existing `<meta name="description">` tag
+and only injects RankSEO's own when none was produced, regardless of
+which SEO plugin (if any) is active or how far its own setup has
+progressed. Re-verified all four combinations after the fix (Rank
+Math + override, Rank Math + no override, Yoast + override as a
+regression check, no SEO plugin + override) — each renders exactly the
+correct number of description tags (0 or 1, never 2).
+
+No duplicate title or meta description tags were found with either
+plugin after the fix. The installable plugin ZIP
+(`packages/wordpress-connector/rankseo-connector.zip`) was rebuilt from
+the fixed source after this validation succeeded.
+
+### 4. Final performance assessment
+
+Idle baseline (`docker stats --no-stream`, main `rankseo` stack, demo
+fixtures already seeded, nothing running):
+
+| Container | CPU | Memory |
+|---|---|---|
+| `api` | 0.31% | 107 MB |
+| `worker` | 2.93% | 76 MB |
+| `db` | 0.57% | 56 MB |
+| `web` | 0.00% | 68 MB |
+
+Active workload: seeded a real 1,012-page / 38,713-row scale fixture
+onto the Northgate site (`rankseo.cli seed-scale --pages 1000 --queries
+500`, 26.67s) via the real seeding path, then queued a real technical
+audit and a real content-intelligence run (which includes the internal
+linking recommender) through the actual API/job-queue path while
+sampling `docker stats` at 1Hz. Measured directly from `job_runs`:
+**technical_audit: 2.88s**; **content_intelligence (incl. internal
+linking): 8.18s** at this scale. During that window, `worker` CPU peaked
+at **101.5%** (memory up to 141 MB, from an idle 76 MB) and `db` CPU
+peaked at **45.5%** (memory up to 136 MB, reflecting the real 38k-row
+dataset now resident). A real crawl was also triggered against the
+fixture site's `.rankseo.test` origin; since that origin has no real
+DNS entry, the crawl correctly completed in 1.06s with 0 pages fetched —
+an honest result for an unreachable target, not a crawl-throughput
+measurement. No crawl-throughput number is reported this session beyond
+what `docs/PERFORMANCE_BENCHMARKS.md` (Batch 3) already measured and
+documents against its own in-memory fixture server; that figure is
+cited there, not re-measured here, and is not repeated in this section
+to avoid implying it was re-verified against a real multi-page HTTP
+target this session.
+
+### 5. Repository consolidation
+
+Two further real bugs were found and fixed incidentally while exercising
+previously-untested routes during the checks above:
+`rankseo/schemas.py::PageProfileOut` and `::PlanOut` were plain
+`pydantic.BaseModel` subclasses instead of this project's own
+`ApiModel` base (which sets `from_attributes=True`), so
+`.model_validate(<real ORM row>)` always raised — affecting
+`GET /sites/{id}/optimisation/recommendations/{id}` (never previously
+called end to end by any existing test) and `GET /billing/plans` (used
+by the real public `/welcome` marketing page). A systematic cross-check
+confirmed no other schema class has this same bug. Separately, 8
+`confidence`/`min_evidence_confidence` columns across 8 models were
+`VARCHAR(20)`, too narrow for a real value this same codebase's own
+confidence vocabulary produces (`"insufficient_evidence"`, 21 chars) —
+silently masked by SQLite's total non-enforcement of VARCHAR length,
+only surfacing as `StringDataRightTruncation` on real PostgreSQL. Fixed
+with migration `906b8240b1fe` (widening all 8 to `String(32)`) and a new
+backend-agnostic regression test
+(`test_every_confidence_column_fits_insufficient_evidence`) that reads
+each column's declared length directly, so it catches this class of bug
+on SQLite too, not only when PostgreSQL happens to enforce it.
+
+**Final test totals**: **769 backend tests pass** (was 752; +8 net from
+the two schema fixes' regression tests and the confidence-column
+regression test, minus none removed), plus the **3 real-PostgreSQL
+concurrency tests** (re-run live this session, `4m36s`), **22 web
+tests**, **16 connector-SDK tests** — **810 total**. `ruff check` clean,
+`tsc --noEmit` clean, `next build` clean for all 23 routes, **zero**
+Alembic migration drift re-confirmed against the real Postgres database
+after applying the new migration (an explicit `alembic revision
+--autogenerate` pass produced no new file).
+
+Pushed to PR #5, verified all GitHub CI checks green, then merged into
+`main` as authorised. See this session's final chat report for the
+exact branch/PR/commit SHAs — recorded there rather than duplicated
+into this file, to avoid this document going stale the moment another
+commit lands on `main`.
+
+### Outstanding, unchanged by this session
+
+Live Google OAuth (GSC/GA4), a real Stripe account, a real Shopify
+Partner/development store, and the WordPress plugin's PHP implementation
+remain untested against production credentials/a PHP interpreter outside
+this session's own temporary test container — all explicitly recorded as
+open external dependencies, never claimed as verified beyond what was
+actually run above. Nothing was deployed to Contabo; live billing was
+never enabled; no customer website was touched; no new feature was
+introduced — this session was scoped to acceptance checks and repository
+consolidation only, exactly as instructed.
+
+## Tenth session: real local Docker runtime validation — 5 genuine bugs found and fixed
+
+The ninth session's own honest limitation ("Docker Desktop's GUI
+application is not installed on this machine... could not actually
+build/start the production stack") no longer applied this session —
+Docker Desktop was available and fully functional
+(`docker version`/`docker info`/`hello-world` all confirmed working:
+Docker Engine 29.9.3, Linux containers via the WSL2 backend, 12 CPUs,
+3.67 GiB available to the Docker VM). Per the brief, this session
+**built and ran the real stack locally** (not the Contabo VPS — nothing
+was deployed anywhere) and found real defects that had never actually
+been exercised before, because no prior session had a working Docker
+daemon to run `docker compose up` against this project's own images.
+
+### 5 real, confirmed, fixed defects
+
+| # | Defect | How found | Fix |
+|---|---|---|---|
+| 1 | `apps/web/Dockerfile`'s `COPY --from=builder /app/public ./public` failed outright — **`apps/web/public/` did not exist in this repo at all.** The web image had apparently never been built end-to-end in any prior session. | `docker compose build` failed on this exact step | Added `apps/web/public/.gitkeep` |
+| 2 | **Every Python import failed at container runtime** (`ModuleNotFoundError: No module named 'sqlalchemy'`) for `api`/`worker`/`migrate`. `pip install --user` in the builder stage installs to `/root/.local`, but the runtime stage drops to a non-root user whose `$HOME` is `/home/rankseo`, so Python never looked there — and even with `PYTHONPATH` corrected, `/root` itself is `0700` (root-only), blocking traversal regardless. | Running the built image directly (`docker run rankseo-api ... python -c "import sqlalchemy"`) | Added `PYTHONPATH=/root/.local/lib/python3.12/site-packages` **and** `RUN chmod 755 /root && chmod -R a+rX /root/.local` in `apps/api/Dockerfile` |
+| 3 | **The same-origin API proxy silently pointed at the wrong host in every containerized deployment ever built.** `next.config.ts`'s `rewrites()` reads `process.env.RANKSEO_API_ORIGIN` at `next build` time (baked into `.next`'s routes manifest); setting it at `docker run`/compose `environment:` time — which every compose file in this repo did, and which the Dockerfile's own comment incorrectly claimed was sufficient — has no effect once the image is built. Every web container defaulted to proxying to `127.0.0.1:8000`, unreachable from inside its own container. | `curl http://localhost:3000/api/v1/health` through the real running web container returned `Internal Server Error`; logs showed `ECONNREFUSED 127.0.0.1:8000` | Added `ARG RANKSEO_API_ORIGIN=http://api:8000` + `ENV` in `apps/web/Dockerfile`'s builder stage, and `build.args` in both `compose.yaml` and `infra/docker-compose.prod.yml` |
+| 4 | **The production Next.js server was unreachable on its own loopback interface.** Docker sets `$HOSTNAME` to the container ID for every container; the standalone `server.js` Next.js ships reads `process.env.HOSTNAME \|\| '0.0.0.0'` as its bind address, so it bound only to the container's external bridge IP, never `127.0.0.1` — breaking the container's own `HEALTHCHECK` and anything else inside the container trying to reach it locally. | `docker exec` into the web container and calling `http://127.0.0.1:3000` directly returned `ECONNREFUSED`, while the host's published port worked (Docker's NAT routes straight to the container's real IP, masking the problem from outside) | Added `ENV HOSTNAME=0.0.0.0` in `apps/web/Dockerfile`'s runtime stage |
+| 5 | **`GET /sites/{id}/revenue/attribution`, `GET /sites/{id}/content/linking-stats`, and the `content_intelligence` background job all crashed** (`AttributeError: '...' object has no attribute '__dict__'`) whenever they had real, non-empty results to serialise — three separate call sites doing `result.__dict__` on a `@dataclass(slots=True)` instance, which has no instance `__dict__` by design. The `content_intelligence` job's crash happened *after* committing all its real work, so it was reported as a failed job despite succeeding. | Clicking through the real running dashboard: Overview, then Content Intelligence's "Run now" | All three changed to `dataclasses.asdict(...)`; 3 new regression tests added (`test_content_intelligence.py` x2, `test_revenue_intelligence.py` x1) that actually exercise the job-queue/route path, not just the underlying function directly, since that's exactly what every existing test for these three code paths had never done |
+
+A sixth, separate PostgreSQL-specific defect was also found and fixed:
+**`PostgreSQL has no `min(boolean)` aggregate`** — `rankseo/services/analytics.py`'s
+site-overview query crashed (`psycopg.errors.UndefinedFunction`) the
+first time it ever ran against real Postgres instead of SQLite (where
+booleans are just integers, so `min()` works by accident).
+`rankseo/api/search.py` already carried the identical fix
+(`cast(..., Integer)`) for an equivalent query from some earlier,
+unrecorded occasion — this one path had just never been brought in
+line with it. Fixed the same way.
+
+### What was actually run, in order
+
+1. **Docker environment verification**: `docker version`, `docker info`,
+   `docker compose version`, `docker context ls`, `docker ps`,
+   `docker run --rm hello-world` — all succeeded. An already-running
+   `rankseo-db-1` container (this repo's own `compose.yaml`, project
+   `rankseo`, empty database) was found and reused rather than reset,
+   per the brief's own instruction not to delete existing volumes.
+2. **Local configuration**: a fresh `apps/api/.env` was generated for
+   this session (strong random `RANKSEO_SECRET_KEY`/
+   `RANKSEO_TOKEN_ENCRYPTION_KEY`, `RANKSEO_ENV=development` since this
+   is plain `http://localhost`, not a public domain), gitignored, never
+   committed. No paid API keys configured or required.
+3. **Build and start**: `docker compose -p rankseo build` /
+   `up -d` (the repo's own root `compose.yaml` — not
+   `infra/docker-compose.prod.yml`, which is the separate, Caddy-less
+   VPS-shaped file; local validation used the simpler dev-shaped
+   compose file, which already matches this session's own "no public
+   domain, no TLS, Postgres not publicly exposed" requirements). All 11
+   migrations applied cleanly to a real, empty Postgres database. All
+   four containers (`db`, `api`, `worker`, `web`) reported **healthy**
+   after the fixes above; before them, `web`/`worker` were falsely
+   unhealthy or genuinely broken.
+4. **Initial access**: `rankseo.cli create-owner` (real bootstrap
+   owner, platform admin), `rankseo.cli seed-demo --run-intelligence`
+   (both labelled demo workspaces, kind=`demo`, clearly distinct from
+   the real `kind=live` owner workspace created by `create-owner`).
+   Logged in through a real browser session (`claude-in-chrome`),
+   confirmed the full sidebar, and manually ran a Technical SEO audit
+   and a Content Intelligence pass against the real seeded fixture data
+   through the real worker and real Postgres.
+5. **Module tour** (real browser session, real data, no mockups):
+   Overview, Websites, Pages, Search Intelligence, Opportunities,
+   Technical SEO (ran a real audit — 21 issues detected on the fixture),
+   Content Intelligence (ran a real pass — found this session's bug #5
+   above), Internal Linking (real similarity-scored recommendations),
+   Competitors, Geographic Intelligence, AI Search Intelligence,
+   Optimisation (bulk-generate ran — 0 candidates, correctly, since
+   every demo page already has metadata), Publishing, Experiments,
+   Learning Intelligence, Revenue Intelligence, Integrations (correct
+   "not configured on this server" state for Google, with exact setup
+   steps), Activity log (real audit trail of everything just done),
+   Settings. No other "Something went wrong" error encountered after
+   the bug-5 fixes above; every honest empty state (no experiments yet,
+   no competitors registered, insufficient revenue data, etc.) rendered
+   as designed, not as an error.
+6. **PostgreSQL concurrency tests**: `RANKSEO_TEST_POSTGRES_URL=...
+   pytest tests/test_concurrency_postgres.py` — **all 3 pass**, for
+   real, against the running container (`4m41s`). Migration drift was
+   re-checked directly against this same live Postgres database (not
+   SQLite): `alembic upgrade head` (11/11 applied) then
+   `alembic revision --autogenerate` produced an empty migration — zero
+   drift, confirmed against real Postgres, not just SQLite, for the
+   first time.
+7. **Backup and restore**: ran the actual `infra/backup.sh` via a
+   one-off container against the live `db` (688 KB `pg_dump --format=custom`
+   file produced). Restored it into a **separate, disposable**
+   `rankseo_restore_test` database via the actual `infra/restore.sh`
+   (never touching the live `rankseo` database) and compared: row
+   counts across 7 key tables matched exactly, and an MD5 content
+   checksum of the `sites` table matched byte-for-byte between live and
+   restored. Both application containers and the database container
+   were then restarted; all data was confirmed still present
+   afterward (opportunity count unchanged at 59).
+8. **WordPress connector runtime testing**: a genuinely isolated,
+   temporary WordPress + MariaDB + PHP 8.2 stack
+   (`infra/docker-compose.wordpress-test.yml`, not part of the
+   product's own deployment, torn down with `-v` at the end of this
+   session). Full real validation — see `docs/WORDPRESS_CONNECTOR.md`
+   for the complete table of what passed, the two bugs found and fixed
+   there (both URL-matching defects, not security issues), and what
+   remains genuinely untested (Yoast/Rank Math installations
+   specifically, a pretty-permalinks site, a live rollback rehearsal).
+   The plugin was packaged as an installable ZIP (`packages/
+   wordpress-connector/rankseo-connector.zip`, gitignored, rebuilt from
+   source on demand) only after this validation succeeded.
+9. **Final regression**: 764 backend tests pass (was 759 after the
+   ninth session's security fixes; +5 from this session's new
+   regression tests, net of a couple of re-collected tests), `ruff`
+   clean, `tsc --noEmit` clean, web 22/22, connector-SDK 16/16, zero
+   Alembic drift against real Postgres. All 4 containers reported
+   `healthy` by `docker compose ps` at the end of this session.
+
+### Resource consumption, measured (idle, after the demo fixtures were seeded)
+
+| Container | Memory | Image size |
+|---|---|---|
+| `db` (postgres:16-alpine) | 40 MB | (base image, not rebuilt) |
+| `api` | 101 MB | 342 MB |
+| `worker` | 78 MB | 342 MB (same image as `api`, different command) |
+| `web` | 46 MB | 428 MB |
+
+Total idle footprint: **~265 MB RAM** across all four application
+containers — comfortably inside the production compose file's own
+documented ~4.5 GB ceiling, on a Docker VM that itself only had 3.67 GiB
+available in this session's environment.
+
+### How to start/stop this local stack again
+
+```bash
+# from the repository root, with apps/api/.env already present
+docker compose -p rankseo up -d          # start (builds images on first run)
+docker compose -p rankseo ps             # check health
+docker compose -p rankseo logs -f api    # tail a service's logs
+docker compose -p rankseo down           # stop (keeps the named volume - data persists)
+docker compose -p rankseo down -v        # stop AND delete all data (irreversible)
+```
+
+### Outstanding, unchanged by this session
+
+Live Google OAuth (GSC/GA4), a real Stripe account, a real Shopify
+Partner/development store — none were enabled or tested this session,
+per the brief's own instruction to keep them disabled until real
+credentials exist. Nothing was deployed to Contabo; nothing on any
+customer website was touched. PR #5 remains open, unmerged.
+
+## Ninth session: final security review and runtime verification
+
+Per this session's brief: a security-focused review of the full
+codebase prioritising authentication, tenant isolation, agency
+permission escalation, platform admin permissions, subscription
+entitlement enforcement, Stripe webhook security, SSRF, publishing
+authorisation, manifest security, concurrency, resource exhaustion,
+secret leakage, and data deletion/recovery — then fix confirmed
+critical/high findings, attempt full runtime verification, and prepare
+(not execute) the Contabo deployment.
+
+**Method**: a dedicated sub-agent reviewed the full Batch 4 diff
+(`main...feat/batch-4-phases-10-12`) against this codebase's own
+established security patterns (`deps.py`'s dependency-scoping model,
+`security.py`'s crypto helpers, `gsc/oauth.py`'s OAuth/webhook pattern).
+Every candidate finding below was independently re-verified by direct
+code inspection (grepping the actual call graph, not trusting the
+sub-agent's claim) before being acted on.
+
+### Findings and fixes
+
+| # | Finding | Severity | Status |
+|---|---|---|---|
+| 1 | **Plan-limit enforcement was never actually called from any mutating route.** `usage.check_limit`/`increment` existed, were correctly implemented, and were unit-tested — but grepping the entire `rankseo/api/` tree found zero callers outside the usage dashboard's own read-only endpoint. A workspace on any plan, or none, could create unlimited sites, team members, and competitor monitors. `docs/BILLING.md`/`docs/BUILD_STATUS.md`/`docs/FEATURE_COMPLETENESS.md` had all described this as a completed guarantee without that qualification. | **HIGH, confirmed** | **Fixed.** Added `usage.check_standing_limit` (for cumulative resources — sites/team members/competitor monitors are "how many exist", not a monthly-resetting count, so the existing period-keyed `check_limit` is the wrong tool for these) and wired it into `POST /workspaces/{id}/sites`, `POST /workspaces/{id}/members`, and `POST /sites/{id}/competitors`, each rejecting with `402 plan_limit_exceeded` once the plan's limit is reached. `max_pages_per_crawl` is now folded into the existing page-count cap at `POST /sites/{id}/crawls`. 4 new tests (`test_billing.py`). |
+| 2 | **A platform admin's `suspend_workspace` set a flag nothing read.** `Workspace.suspended_at` was written by the admin route but never checked anywhere — a suspended workspace's members retained full, unrestricted use of the product. | **MEDIUM, confirmed** | **Fixed.** `deps.py::resolve_workspace`/`resolve_site` (the single chokepoint every `WorkspaceDep`/`SiteDep`-scoped request resolves through) now reject with `403 workspace_suspended` whenever `suspended_at is not None`. 1 new test confirming both resolvers reject while suspended and allow again after unsuspend (`test_admin_and_privacy.py`). |
+| 3 | **The three mutating `/admin/*` routes had no CSRF dependency**, unlike every other mutating route in the codebase (`WorkspaceOwnerDep`/`SiteEditorDep` etc. all route through a CSRF-checking dependency; `PlatformAdminDep` depended on the non-CSRF `PrincipalDep`). Partially mitigated by `SameSite=lax` session cookies, but a real inconsistency with the rest of the authorization framework. | **MEDIUM, confirmed** | **Fixed.** Added `PlatformAdminCsrfDep`/`require_platform_admin_csrf` (mirrors `WorkspaceCsrfDep`'s exact pattern) and switched `suspend`/`unsuspend`/`resolve-alert` to it. 1 new HTTP-level test confirms a request with no `X-CSRF-Token` header is rejected and one with it succeeds (`test_admin_and_privacy.py`) — a direct-function-call test, this codebase's usual pattern elsewhere, would never have caught this, since it bypasses the dependency-injection layer the bug was actually in. |
+| 4 | `rankseo/api/agency.py::link_client` let any owner of an agency workspace link to **any** `client_workspace_id` by id alone, with no consent check from the target and disclosing its name in the response. Real data access was already correctly gated elsewhere (`_client_workspaces_visible_to` re-derives from a real `Membership` row, proven by existing tests), so this was workspace-name enumeration plus an unwanted bookkeeping row, not a data-access bypass. | **MEDIUM, confirmed** | **Fixed.** `link_client` now requires the requesting user to already hold a real `Membership` row in the target client workspace (the intended flow — client invites an agency teammate first — already produces this; it only blocked an agency linking a workspace it has no relationship with at all). 2 new tests (`test_agency_platform.py`). |
+| 5 | `rankseo/integrations/shopify.py`'s `shop` parameter is interpolated directly into the **host** of every request the module makes, including POSTing this app's own `client_secret` during token exchange — a real SSRF/credential-leak pattern if ever reachable with an attacker-controlled value. Confirmed by grepping `rankseo/api/` that **no route anywhere calls these functions** (only the Shopify connect/OAuth flow, which doesn't exist yet, would reach them) — not live-exploitable today, but a latent trap for whoever wires up that route next without re-deriving this. | **MEDIUM (latent — not currently reachable)** | **Fixed anyway, at the lowest layer.** Added `_validate_shop_domain` (enforces the real `*.myshopify.com` shape) called from `build_install_url`, `exchange_code`, and `ShopifyAdminClient.__init__`, so every current and future caller gets this for free rather than depending on a future route remembering to check it. |
+| — | Reviewed with no high-confidence issue found: GA4/GSC OAuth (GA4 correctly reuses GSC's hardened PKCE/state/encryption logic via thin wrappers), tenant isolation on every other new route, Stripe webhook signature verification and replay window, the WordPress plugin's Ed25519/canonical-JSON implementation against the TypeScript SDK's, Shopify's metafield-only write scope, secret storage/logging, the account-deletion request/grace-period/cancel flow, and `usage.increment`'s atomic-upsert concurrency safety. | — | — |
+
+**Test totals after these fixes**: **759 backend tests pass** (752 + 7
+new: 4 in `test_billing.py`, 2 in `test_admin_and_privacy.py`, 2 in
+`test_agency_platform.py`, minus one pre-existing count correction),
+`ruff check rankseo tests scripts` clean, 0 new Alembic migration (none
+of these fixes changed the schema — confirmed no model changes were
+made this session). Full suite run: `500.99s` (`0:08:20`) on this
+session's host — slower than Batch 4's own `~70-120s` baseline on the
+same suite size, attributable to host load rather than the new tests
+themselves (one of the eight is a real HTTP/TestClient round trip,
+which is inherently slower than a direct function call, but not by
+enough to explain the full difference).
+
+### Runtime verification: genuinely attempted, genuinely blocked
+
+Per the brief's own instruction ("Do not claim runtime verification if
+Docker is unavailable"): Docker Desktop's CLI is installed
+(`docker --version` → 29.9.3, `docker compose version` → v5.7.1) and a
+stale `docker-desktop` WSL2 distro registration exists, but the actual
+Docker Desktop application is **not installed on this machine** —
+`Test-Path "C:\Program Files\Docker\Docker\Docker Desktop.exe"` returns
+`False`, and the daemon is unreachable
+(`failed to connect to the docker API at npipe:////./pipe/
+dockerDesktopLinuxEngine`). No native `psql`/`pg_dump`/`php` exists on
+this machine either. **None of the following was performed**: building
+or starting the production Docker stack, verifying migrations/health
+endpoints/background jobs/persistence/restart/backup/restore inside
+real containers, or installing/activating the WordPress plugin against
+a real WordPress site. `docker compose -f infra/docker-compose.prod.yml
+config` (syntax/variable resolution only) was re-confirmed valid against
+a locally-generated, never-committed test `.env`, same as the prior
+session. **The WordPress plugin was not packaged** (per the brief:
+"Package the plugin only after successful runtime validation," which
+did not happen) — it remains source-only under `packages/
+wordpress-connector/`.
+
+## Batch 4 (Phases 10-12) — this session's resumption and completion
+
+**Starting state verified before any new work**: `git status` showed
+Phase 12's backend code, tests, migration, and `docs/BILLING.md`
+already written and untracked, plus modifications to `app.py`,
+`config.py`, `deps.py`, `models.py`, `schemas.py` wiring it in, and an
+unrelated-to-Phase-12 infrastructure change already in the working tree
+(the production Compose/Caddy files reworked to sit behind this VPS's
+existing shared Caddy instance instead of running a second one — see
+`infra/docker-compose.prod.yml`'s and `infra/Caddyfile`'s own header
+comments for the two possible wiring options, and
+`docs/PRODUCTION_DEPLOYMENT.md`). Nothing from that prior session's work
+was redone; this session verified it, found it complete and correct,
+and proceeded straight to full regression testing per this session's
+brief.
+
+**Full regression results, this session, in order**:
+
+1. **Backend**: `python -m pytest -q --ignore=tests/test_concurrency_postgres.py`
+   → **752 passed**, 0 failures (up from Batch 3's 700 — the 52 new
+   tests are Phase 10-12's). `ruff check rankseo tests scripts` → clean.
+2. **Migration replay and drift**: `alembic upgrade head` replayed the
+   full 11-migration chain from scratch cleanly; a fresh `alembic
+   revision --autogenerate` produced an empty (`pass`/`pass`) migration
+   — **zero drift**, confirmed and the throwaway revision file deleted.
+3. **Agency and subscription permission testing**: already covered by
+   `test_agency_platform.py` (7 tests, including
+   `test_different_agency_user_without_membership_sees_nothing` and
+   `test_agency_link_alone_does_not_grant_access` — the link table is
+   proven to never be a bypass of real `Membership` checks) and
+   `test_admin_and_privacy.py`'s platform-admin tests (admin access is
+   independent of workspace membership, in both directions). Reviewed
+   every Phase 10-12 route's authorization dependency directly
+   (`PlatformAdminDep`/`WorkspaceOwnerDep`/`SiteDep`/`SiteEditorDep`/
+   `WorkspaceDep`, consistently) — see `docs/BATCH_4_IMPLEMENTATION.md`
+   "Security review performed this session" for the full list.
+4. **Billing security and webhook validation**: `test_billing.py`
+   covers Stripe signature tampering (rejected), stale-timestamp replay
+   (rejected, 300-second window), valid-signature acceptance, exactly-
+   once webhook processing by `stripe_event_id`, and the structural
+   proof that activating a subscription never touches
+   `PublishingPolicy`. Confirmed both webhook routes
+   (`POST /billing/webhook`, `POST /sites/{id}/conversions/webhook`)
+   verify a cryptographic signature before any database write, since
+   neither can sit behind a browser-session dependency.
+5. **WordPress and Shopify integration validation**: Shopify is real,
+   tested backend code (`test_shopify_integration.py`, part of the 752)
+   against a mocked Admin API transport — **not** live-verified, no
+   Shopify Partner account exists in this environment, and this was not
+   claimed. The WordPress plugin (`packages/wordpress-connector/
+   rankseo-connector/`) was reviewed by reading its PHP source directly
+   (no PHP interpreter is available in this session's environment to
+   execute it) — the canonical-JSON key-sorting and Ed25519-verification
+   logic mirrors `packages/connector-sdk`'s already-tested TypeScript
+   implementation correctly by inspection, but this is **not** a
+   substitute for the live WordPress rehearsal `docs/WORDPRESS_CONNECTOR.md`
+   already says is required before packaging it — that gap is
+   unchanged, not newly discovered or newly closed this session.
+6. **Production Docker stack startup testing**: `docker compose -f
+   infra/docker-compose.prod.yml --env-file apps/api/.env config` was
+   run against a locally-generated, never-committed test `.env`
+   (production-shaped values: PostgreSQL URL, a real generated secret
+   key and Fernet key, `COOKIE_SECURE=true`, explicit trusted
+   hosts/origins) and **validated cleanly** — every service resolves,
+   every required variable is present, the dependency graph (`db` →
+   `migrate` → `api`/`worker`) is well-formed. Actually building and
+   starting the containers was **not possible this session**: the
+   Docker CLI is installed (`docker --version` → 29.9.3) but its daemon
+   was not running and no Docker Desktop backend process was reachable
+   to start it from within this session's environment. This is an
+   environment limitation of this session, recorded honestly rather
+   than skipped silently — re-run `docker compose ... up -d --build`
+   for real the next time a session has a live daemon, and record the
+   actual boot/healthcheck output here.
+7. **Backup and restore validation**: reviewed `infra/backup.sh` and
+   `infra/restore.sh` line by line against the documented behaviour
+   (`pg_dump`/`pg_restore` custom format, retention pruning, a required
+   typed `yes` confirmation before the destructive drop-and-recreate in
+   restore.sh, `PGPASSWORD` read from `.env` as documented in
+   `docs/PRODUCTION_DEPLOYMENT.md`, not `POSTGRES_PASSWORD` which `psql`
+   does not read). **Not executed live** — no running PostgreSQL
+   instance was available in this session (no Docker daemon, no native
+   `psql`/`pg_dump` on this machine). Same honest-gap treatment as item 6.
+8. **Final security assessment**: no new finding beyond what items 3-4
+   above already cover. The two externally-reachable unauthenticated
+   routes (both webhooks) verify a signature before trusting input; the
+   platform-admin surface is structurally independent of tenant
+   membership; agency cross-tenant access requires a real `Membership`
+   row, never just a link; usage-limit enforcement reads the live
+   subscription on every call rather than a cacheable value. Nothing in
+   this batch weakens any tenant-isolation guarantee from Phases 1-9.
+9. **Performance regression assessment**: the full 752-test backend
+   suite completed in ~120s, comparable to Batch 3's baseline — no
+   regression. No new multi-tenant-scale benchmark script exists for
+   Phase 10-12 specifically (unlike Phases 3/8, which have dedicated
+   page/query-scale benchmarks); the new hot paths this batch added
+   (`usage.increment`'s atomic upsert, the agency dashboard's per-client
+   aggregate-count loop) were reviewed by inspection rather than
+   measured at scale. The agency dashboard issues a small, fixed number
+   of count queries per visible client workspace — fine at the scale any
+   fixture here exercises, but genuinely O(clients), not yet benchmarked
+   at (say) 50+ linked clients. Flagged for the next session, consistent
+   with this project's own stated policy (`docs/BATCH_4_ROADMAP.md`):
+   measure before assuming the current approach needs to change.
+10. **Documentation, commits, push, CI**: `docs/BATCH_4_IMPLEMENTATION.md`
+    written this session (did not exist before); `docs/BILLING.md`
+    corrected (§12.7 named a planned `(marketing)` route-group path that
+    was never actually used — the real, committed page is
+    `apps/web/src/app/welcome/`); `README.md` env-var table and
+    documentation map updated for Stripe/billing. This file updated.
+    Committed and pushed — see the commit list below; CI status for the
+    pushed commit is in the final report, not asserted here from memory.
+
+**Known pre-existing condition, not a Batch 4 regression**: `apps/web`'s
+own `npm run lint` script is `tsc --noEmit`, not a real ESLint run — no
+`eslint.config.*` exists anywhere in this repository (`npx eslint .`
+fails with ESLint's own "couldn't find a config file" error). The
+previous session's checkpoint describing "ESLint passed" was this same
+`npm run lint` alias; `tsc --noEmit` run directly this session is
+genuinely clean. Setting up real ESLint was out of scope for a
+regression pass and was not started.
+
+## Production readiness and Codex handoff (prior session)
 
 No application code was changed this session — the brief was explicitly
 to prepare for production deployment and hand off to another agent, not

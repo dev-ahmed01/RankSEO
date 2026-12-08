@@ -15,8 +15,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, tasks  # noqa: F401 - importing tasks registers job handlers
 from .api import (
+    admin,
     aeo,
+    agency,
     auth,
+    billing,
     competitive,
     content,
     crawls,
@@ -25,7 +28,9 @@ from .api import (
     integrations,
     intelligence,
     optimisation,
+    privacy,
     publishing,
+    revenue,
     search,
     sites,
     system,
@@ -157,6 +162,11 @@ def create_app() -> FastAPI:
     app.include_router(competitive.router, prefix=prefix)
     app.include_router(geographic.router, prefix=prefix)
     app.include_router(aeo.router, prefix=prefix)
+    app.include_router(revenue.router, prefix=prefix)
+    app.include_router(agency.router, prefix=prefix)
+    app.include_router(billing.router, prefix=prefix)
+    app.include_router(privacy.router, prefix=prefix)
+    app.include_router(admin.router, prefix=prefix)
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:

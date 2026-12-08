@@ -1,35 +1,45 @@
-# RankSEO production reverse proxy. Replace `rankseo.example.com` with the
-# real domain before first start; Caddy obtains and renews a Let's Encrypt
-# certificate for it automatically (the only reason ports 80/443 are
-# published on the host at all).
+# NOT loaded by docker-compose.prod.yml - RankSEO does not run its own
+# Caddy instance in production. CLAUDE.md is explicit: "Reuse the
+# existing shared Caddy ingress. Do not bind a second public Caddy
+# instance to ports 80 and 443." This file is a snippet to add to
+# the VPS's EXISTING shared Caddyfile (wherever that actually lives -
+# not inspected from this development session; find it on the real
+# server before using this, per docs/PRODUCTION_DEPLOYMENT.md).
 #
-# Same-origin by design, and simpler than it might look: Caddy only ever
-# talks to the `web` container. apps/web/next.config.ts already rewrites
-# every `/api/v1/*` request server-side to RANKSEO_API_ORIGIN (set to
-# http://api:8000 in infra/docker-compose.prod.yml) - that is what keeps
-# the browser same-origin with the API, not Caddy routing. Splitting
-# `/api/*` to the api container directly here would bypass that rewrite
-# and the API's own CSRF/cookie assumptions about the request's origin,
-# so don't do it - route everything to `web` and let Next.js do the one
-# proxy hop it already does in development too.
+# docker-compose.prod.yml's `web` service publishes only on the host's
+# loopback interface (127.0.0.1:3101 -> container port 3000), never on
+# 0.0.0.0, so it is not reachable from outside the VPS on its own - only
+# the existing shared Caddy, running on the same host, can reach it.
+#
+# Replace rankseo.example.com with the real domain, then reload the
+# EXISTING Caddy (`caddy reload` or its container's equivalent) - do not
+# start a second Caddy process or container to serve this.
 
 rankseo.example.com {
 	encode gzip
 
-	reverse_proxy web:3000
+	reverse_proxy 127.0.0.1:3101
 
-	# Security headers appropriate for a dashboard served over HTTPS only.
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
 	}
-
-	log {
-		output file /data/access.log {
-			roll_size 10mb
-			roll_keep 5
-		}
-	}
 }
+
+# If the existing shared Caddy instead runs as a Docker container
+# (common on a shared VPS) rather than directly on the host, it likely
+# cannot reach 127.0.0.1 on the host at all - containers have their own
+# loopback. In that case, do NOT use the snippet above. Instead:
+#   1. Find the Docker network the existing shared Caddy container is
+#      attached to (`docker inspect <existing-caddy-container>`).
+#   2. Add that network to docker-compose.prod.yml as an `external: true`
+#      network, attach RankSEO's `web` service to it as a second
+#      network, and remove web's `ports:` loopback mapping entirely
+#      (it's only needed for the host-Caddy case above).
+#   3. Point the existing Caddy's reverse_proxy at `web:3000` using
+#      Docker's internal DNS, exactly as this project's own now-removed
+#      Caddy service used to.
+# Which of these two applies depends on the real server's actual
+# topology - confirm before deploying either way.

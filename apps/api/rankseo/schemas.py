@@ -679,7 +679,13 @@ class HealthOut(BaseModel):
 # ============================================================================
 # Batch 2 — Phase 4: adaptive SEO metadata engine
 # ============================================================================
-class PageProfileOut(BaseModel):
+class PageProfileOut(ApiModel):
+    # Was a plain BaseModel - model_validate(orm_object) always raised
+    # (Pydantic v2 requires from_attributes=True to read attributes off
+    # a non-dict/non-model instance). Confirmed by actually calling
+    # GET /sites/{id}/optimisation/recommendations/{id} for the first
+    # time - no existing test calls this specific route, so this had
+    # never been exercised.
     page_id: str
     site_id: str
     canonical_url: str | None
@@ -1381,3 +1387,136 @@ class CreateAiVisibilityObservationRequest(BaseModel):
     cited_url: str | None = Field(default=None, max_length=2048)
     evidence: str | None = Field(default=None, max_length=4000)
     limitations: str | None = Field(default=None, max_length=1000)
+
+
+# -------------------------------------------------------- Phase 10: revenue
+class CommercialPerformanceOut(BaseModel):
+    page_id: str
+    page_url: str
+    organic_sessions: int
+    organic_conversions: int
+    qualified_conversions: int
+    conversion_rate: float | None
+    revenue: float | None
+    revenue_per_organic_session: float | None
+    search_clicks: int
+    search_impressions: int
+    data_coverage_days: int
+
+
+class ConversionEventOut(ApiModel):
+    id: str
+    site_id: str
+    external_id: str
+    source: str
+    conversion_type: str
+    is_qualified: bool
+    occurred_at: datetime
+    page_url: str | None
+    page_id: str | None
+    value: float | None
+    currency: str | None
+    created_at: datetime
+
+
+class ConversionGoalMappingIn(BaseModel):
+    source_event_name: str = Field(min_length=1, max_length=120)
+    conversion_type: Literal["enquiry", "contact_form", "whatsapp", "phone", "qualified_lead", "booking", "purchase"]
+    is_qualified: bool = False
+    typical_value: float | None = None
+    currency: str | None = Field(default=None, max_length=8)
+
+
+class ConversionGoalMappingOut(ApiModel):
+    id: str
+    site_id: str
+    source_event_name: str
+    conversion_type: str
+    is_qualified: bool
+    typical_value: float | None
+    currency: str | None
+
+
+class ForecastRequest(BaseModel):
+    conversion_rate: float | None = Field(default=None, ge=0, le=1)
+    revenue_per_conversion: float | None = Field(default=None, ge=0)
+    currency: str | None = Field(default=None, max_length=8)
+
+
+class RevenueForecastOut(ApiModel):
+    id: str
+    site_id: str
+    is_provisional: bool
+    coverage: dict[str, Any]
+    scenarios: dict[str, Any]
+    assumptions: dict[str, Any]
+    rule_version: str
+    created_at: datetime
+
+
+# -------------------------------------------------------------- Phase 11: agency
+class LinkClientRequest(BaseModel):
+    client_workspace_id: str
+
+
+class AgencyClientOut(BaseModel):
+    id: str
+    client_workspace_id: str
+    client_workspace_name: str
+    status: str
+
+
+class AgencyClientSummaryOut(BaseModel):
+    workspace_id: str
+    workspace_name: str
+    site_count: int
+    pending_opportunities: int
+    active_experiments: int
+    avg_technical_health: float | None
+    connectors_connected: int
+    last_activity_at: datetime | None
+
+
+class AgencyDashboardOut(BaseModel):
+    clients: list[AgencyClientSummaryOut]
+
+
+class PlanOut(ApiModel):
+    # Was a plain BaseModel - billing.py's list_plans calls
+    # PlanOut.model_validate(plan) on a real Plan ORM row, which always
+    # raised without from_attributes=True. Confirmed by actually calling
+    # GET /billing/plans - the one real route the public /welcome
+    # marketing page itself depends on for its Plans section.
+    id: str
+    code: str
+    name: str
+    monthly_price_cents: int | None
+    currency: str
+    limits: dict[str, Any]
+    features: list[str]
+
+
+class SubscriptionOut(BaseModel):
+    plan_code: str | None
+    status: str
+    current_period_end: datetime | None
+    cancel_at_period_end: bool
+
+
+class CheckoutSessionOut(BaseModel):
+    checkout_url: str
+
+
+class UsageMetricOut(BaseModel):
+    metric: str
+    count: int
+    limit: int | None
+
+
+class MarketplaceEntryOut(BaseModel):
+    provider: str
+    display_name: str
+    category: str
+    status: Literal["available", "connected", "configuration_required", "contract_tested", "live_tested", "planned"]
+    description: str
+    docs_url: str | None = None

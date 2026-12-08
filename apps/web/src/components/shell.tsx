@@ -45,6 +45,7 @@ const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
       { href: "/publishing", label: "Publishing" },
       { href: "/experiments", label: "Experiments" },
       { href: "/learning", label: "Learning Intelligence" },
+      { href: "/revenue", label: "Revenue Intelligence" },
     ],
   },
   {
@@ -57,7 +58,7 @@ const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
   },
 ];
 
-const PUBLIC_ROUTES = ["/sign-in", "/setup"];
+const PUBLIC_ROUTES = ["/sign-in", "/setup", "/welcome"];
 
 function Logo() {
   return (

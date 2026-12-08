@@ -6,6 +6,7 @@ from fastapi import APIRouter, status
 from sqlalchemy import func, select
 
 from ..audit import record_audit
+from ..billing.usage import UsageLimitExceeded, check_standing_limit
 from ..deps import PaginationDep, SessionDep, SiteDep, SiteEditorDep, api_error
 from ..jobs import DuplicateJobError, enqueue
 from ..models import CompetitorDomain, CompetitorPageSnapshot
@@ -38,6 +39,17 @@ def create_competitor(payload: CreateCompetitorDomainRequest, context: SiteEdito
     existing = db.execute(select(CompetitorDomain).where(CompetitorDomain.site_id == context.id, CompetitorDomain.domain == domain)).scalar_one_or_none()
     if existing is not None:
         raise api_error(409, "competitor_already_registered", f"'{domain}' is already registered for this site.", field="domain")
+
+    current_monitors = db.execute(select(func.count(CompetitorDomain.id)).where(CompetitorDomain.workspace_id == context.workspace_id)).scalar_one()
+    try:
+        check_standing_limit(db, context.workspace_id, "max_competitor_monitors", current_monitors)
+    except UsageLimitExceeded as exc:
+        raise api_error(
+            402, "plan_limit_exceeded",
+            f"This workspace's plan allows up to {exc.limit} competitor monitor(s); it already has {exc.current}. Upgrade the plan to add another.",
+            field="domain",
+        ) from exc
+
     competitor = CompetitorDomain(
         workspace_id=context.workspace_id, site_id=context.id, name=payload.name.strip(), domain=domain,
         geographic_markets=payload.geographic_markets, business_category=payload.business_category,

@@ -244,6 +244,22 @@ def test_valid_production_config_is_accepted():
     assert settings.is_production is True
 
 
+def test_production_trusted_hosts_always_includes_the_internal_api_hostname():
+    """web's same-origin proxy always calls http://api:8000/... - confirmed
+    by actually running the real production compose config end to end and
+    finding every dashboard page load fail with "Invalid host header"
+    until "api" was added. This must never regress to operator-memory
+    alone (the configured domain is never enough by itself)."""
+    settings = Settings(**BASE_PROD)
+    assert "api" in settings.trusted_hosts
+    assert "app.rankseo.example" in settings.trusted_hosts
+
+
+def test_trusted_hosts_wildcard_is_left_alone():
+    settings = Settings(env="development", trusted_hosts=["*"])
+    assert settings.trusted_hosts == ["*"]
+
+
 @pytest.mark.parametrize(
     "override,expected_fragment",
     [
@@ -294,7 +310,11 @@ def test_list_fields_read_a_comma_separated_environment_variable(monkeypatch):
     monkeypatch.setenv("RANKSEO_TRUSTED_HOSTS", "a.example, b.example")
     settings = Settings()
     assert settings.allowed_origins == ["https://a.example", "https://b.example"]
-    assert settings.trusted_hosts == ["a.example", "b.example"]
+    # "api" is always appended (unless "*" is already present) - web's
+    # same-origin proxy always calls the backend as http://api:8000,
+    # so that internal hop's Host header is always "api", never the
+    # public domain. See Settings._always_trust_the_internal_api_hostname.
+    assert settings.trusted_hosts == ["a.example", "b.example", "api"]
 
 
 def test_single_value_environment_variable_becomes_a_one_item_list(monkeypatch):
@@ -305,3 +325,40 @@ def test_single_value_environment_variable_becomes_a_one_item_list(monkeypatch):
 def test_workspace_membership_fixture_is_isolated(session, workspace):
     """Sanity check that the per-test cleanup really empties the database."""
     assert session.execute(select(Membership)).scalars().all() == []
+
+
+# ----------------------- confidence columns must fit their own vocabulary
+def test_every_confidence_column_fits_insufficient_evidence():
+    """Confirmed by actually inserting "insufficient_evidence" (21 chars)
+    into a String(20) `confidence` column on real PostgreSQL:
+    StringDataRightTruncation. SQLite never enforces VARCHAR length at
+    all, so no SQLite-based test could ever have caught this - this
+    check works on either backend, by reading the column's own declared
+    length directly rather than relying on a real database to enforce
+    it. Every model with a column literally named `confidence` or
+    `min_evidence_confidence` must be wide enough for the longest real
+    value this codebase's own confidence vocabulary uses
+    ("insufficient_evidence"), not just the short ones ("medium",
+    "high", "low") that happened to be used as every column's default."""
+    from sqlalchemy import String
+
+    from rankseo import models as models_module
+
+    longest_real_value = "insufficient_evidence"
+    checked = 0
+    for name in dir(models_module):
+        cls = getattr(models_module, name)
+        mapper = getattr(cls, "__mapper__", None)
+        if mapper is None:
+            continue
+        for column in mapper.columns:
+            if column.name not in ("confidence", "min_evidence_confidence"):
+                continue
+            if not isinstance(column.type, String) or column.type.length is None:
+                continue
+            checked += 1
+            assert column.type.length >= len(longest_real_value), (
+                f"{cls.__name__}.{column.name} is String({column.type.length}), "
+                f"too narrow for {longest_real_value!r} ({len(longest_real_value)} chars)"
+            )
+    assert checked >= 8, "expected to find all 8 known confidence-vocabulary columns"

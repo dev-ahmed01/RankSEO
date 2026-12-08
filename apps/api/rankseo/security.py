@@ -76,6 +76,19 @@ def constant_time_equals(left: str, right: str) -> bool:
     return hmac.compare_digest(left, right)
 
 
+def hmac_sign(secret: str, body: bytes) -> str:
+    """HMAC-SHA256 over the raw request body, hex-encoded. Used for
+    Phase 10's conversion webhook and anywhere else an inbound payload
+    needs sender authentication without a bearer token (the signature
+    proves possession of the per-site secret, not just knowledge of a
+    static token value that could leak in a log)."""
+    return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+
+def verify_hmac_signature(secret: str, body: bytes, signature: str) -> bool:
+    return constant_time_equals(hmac_sign(secret, body), signature)
+
+
 def hash_ip(ip: str | None) -> str | None:
     if not ip:
         return None

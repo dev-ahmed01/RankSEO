@@ -7,10 +7,21 @@
 # server, or deliberately rolling back after a verified-bad deploy - not
 # a routine operation.
 #
-# Usage (from the VPS, with the stack already up so `db` is reachable):
+# Usage (from the VPS, with the stack already up so `db` is reachable).
+# The `backup` service only mounts backup.sh by default - this script
+# itself must also be mounted in, or /restore.sh won't exist in the
+# container (confirmed by actually running the previous version of
+# this exact command, which omitted the second -v and failed for
+# exactly that reason):
 #   docker compose -f infra/docker-compose.prod.yml run --rm \
-#       -v "$(pwd)/infra/backup.sh:/backup.sh:ro" \
+#       -v "$(pwd)/infra/restore.sh:/restore.sh:ro" \
 #       --entrypoint /bin/sh backup /restore.sh /backups/rankseo-20260101T030000Z.dump
+#
+# To restore into a database other than the one POSTGRES_DB in
+# apps/api/.env already names (e.g. a disposable one to rehearse into,
+# never the live database), add -e POSTGRES_DB=<other-database-name>
+# to the same command - this script always reads POSTGRES_DB/PGHOST
+# from the environment, never a hardcoded name.
 #
 # Or, simpler, copy this script and the .dump file onto the VPS and run
 # it directly with `psql`/`pg_restore` installed, pointed at the same

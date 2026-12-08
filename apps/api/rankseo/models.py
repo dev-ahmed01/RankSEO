@@ -37,6 +37,7 @@ ROLE_RANK = {ROLE_VIEWER: 1, ROLE_EDITOR: 2, ROLE_OWNER: 3}
 
 WORKSPACE_KIND_LIVE = "live"
 WORKSPACE_KIND_DEMO = "demo"
+WORKSPACE_KIND_AGENCY = "agency"
 
 DATA_SOURCE_GSC_API = "gsc_api"
 DATA_SOURCE_GSC_CSV = "gsc_csv"
@@ -114,13 +115,16 @@ class LoginAttempt(Base):
 # ------------------------------------------------------------------- tenancy
 class Workspace(Base, TimestampMixin):
     __tablename__ = "workspaces"
-    __table_args__ = (CheckConstraint("kind in ('live','demo')", name="kind_valid"),)
+    __table_args__ = (CheckConstraint("kind in ('live','demo','agency')", name="kind_valid"),)
 
     id: Mapped[str] = pk_column()
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(80), nullable=False, unique=True, index=True)
     kind: Mapped[str] = mapped_column(String(10), default=WORKSPACE_KIND_LIVE, nullable=False)
     created_by_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("users.id", ondelete="SET NULL"))
+    suspended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    suspended_reason: Mapped[str | None] = mapped_column(Text)
+    suspended_by_id: Mapped[str | None] = mapped_column(String(32))
 
     memberships: Mapped[list[Membership]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
     sites: Mapped[list[Site]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
@@ -833,7 +837,12 @@ class Opportunity(Base, TimestampMixin):
     score_display: Mapped[int | None] = mapped_column(Integer)
     score_components: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     is_provisional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # 32, not 20: "insufficient_evidence" (21 chars) is a real value this
+    # same confidence vocabulary uses elsewhere (ExperimentEvaluation,
+    # LearningRecord) - confirmed by actually inserting it on real
+    # PostgreSQL and getting StringDataRightTruncation, which SQLite
+    # never enforces at all, masking this for every SQLite-based test.
+    confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -1057,7 +1066,12 @@ class MetadataCandidate(Base, TimestampMixin):
     score: Mapped[float | None] = mapped_column(Float)
     score_display: Mapped[int | None] = mapped_column(Integer)
     score_components: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # 32, not 20: "insufficient_evidence" (21 chars) is a real value this
+    # same confidence vocabulary uses elsewhere (ExperimentEvaluation,
+    # LearningRecord) - confirmed by actually inserting it on real
+    # PostgreSQL and getting StringDataRightTruncation, which SQLite
+    # never enforces at all, masking this for every SQLite-based test.
+    confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     hard_failures: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     warnings: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default=CANDIDATE_GENERATED, nullable=False)
@@ -1299,7 +1313,7 @@ class PublishingPolicy(Base, TimestampMixin):
     site_id: Mapped[str] = mapped_column(String(32), nullable=False)
     mode: Mapped[str] = mapped_column(String(30), default=POLICY_MONITOR_ONLY, nullable=False)
     min_quality_score: Mapped[float] = mapped_column(Float, default=75.0, nullable=False)
-    min_evidence_confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    min_evidence_confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     approved_url_patterns: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     excluded_url_patterns: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     protected_path_patterns: Mapped[list[str]] = mapped_column(
@@ -1598,7 +1612,7 @@ class ExperimentEvaluation(Base):
     decision: Mapped[str] = mapped_column(String(30), nullable=False)
     effect_size: Mapped[float | None] = mapped_column(Float)
     z_score: Mapped[float | None] = mapped_column(Float)
-    confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)
+    confidence: Mapped[str] = mapped_column(String(32), default="insufficient_evidence", nullable=False)
     contamination_flags: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
@@ -1634,7 +1648,7 @@ class LearningRecord(Base, TimestampMixin):
     no_effect_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     compromised_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     preference_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)
+    confidence: Mapped[str] = mapped_column(String(32), default="insufficient_evidence", nullable=False)
 
 
 # ===================================================================
@@ -1732,7 +1746,7 @@ class TechnicalIssue(Base, TimestampMixin):
     rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
     category: Mapped[str] = mapped_column(String(40), nullable=False)
     severity: Mapped[str] = mapped_column(String(20), nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="high", nullable=False)
+    confidence: Mapped[str] = mapped_column(String(32), default="high", nullable=False)
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     page_id: Mapped[str | None] = mapped_column(String(32))
     page_url: Mapped[str | None] = mapped_column(String(2048))
@@ -1818,7 +1832,12 @@ class ContentGapBrief(Base, TimestampMixin):
     relevant_business_facts: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     suggested_internal_link_page_ids: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     priority: Mapped[float] = mapped_column(Float, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # 32, not 20: "insufficient_evidence" (21 chars) is a real value this
+    # same confidence vocabulary uses elsewhere (ExperimentEvaluation,
+    # LearningRecord) - confirmed by actually inserting it on real
+    # PostgreSQL and getting StringDataRightTruncation, which SQLite
+    # never enforces at all, masking this for every SQLite-based test.
+    confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="new", nullable=False)
     status_note: Mapped[str | None] = mapped_column(Text)
@@ -1852,7 +1871,12 @@ class InternalLinkRecommendation(Base, TimestampMixin):
     topic_similarity: Mapped[float] = mapped_column(Float, nullable=False)
     business_relevance: Mapped[float] = mapped_column(Float, nullable=False)
     estimated_benefit: Mapped[float] = mapped_column(Float, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # 32, not 20: "insufficient_evidence" (21 chars) is a real value this
+    # same confidence vocabulary uses elsewhere (ExperimentEvaluation,
+    # LearningRecord) - confirmed by actually inserting it on real
+    # PostgreSQL and getting StringDataRightTruncation, which SQLite
+    # never enforces at all, masking this for every SQLite-based test.
+    confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     existing_link_status: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="new", nullable=False)
     status_note: Mapped[str | None] = mapped_column(Text)
@@ -2044,3 +2068,412 @@ class AiVisibilityObservation(Base, TimestampMixin):
     evidence: Mapped[str | None] = mapped_column(Text)
     limitations: Mapped[str | None] = mapped_column(Text)
     recorded_by_user_id: Mapped[str | None] = mapped_column(String(32))
+
+
+# ========================================================================
+# Batch 4 (Phases 10-12): revenue intelligence, agency platform, billing.
+# See docs/BATCH_4_IMPLEMENTATION.md.
+# ========================================================================
+
+# ------------------------------------------------- Phase 10: GA4 analytics
+# The connection itself reuses IntegrationConnection (provider=
+# "google_analytics", Phase 2's existing generic table) - no new table
+# needed for OAuth state. These are the new data grains GA4 actually adds.
+class Ga4SiteDaily(Base):
+    __tablename__ = "ga4_site_daily"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_ga4_site_daily_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "date", "source", name="uq_ga4_site_daily_site_date_source"),
+        Index("ix_ga4_site_daily_site_id_date", "site_id", "date"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    organic_sessions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    organic_engaged_sessions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    key_events: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conversions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    revenue: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(8))
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    import_id: Mapped[str | None] = mapped_column(String(32))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class Ga4PageDaily(Base):
+    """Organic landing-page performance. ``page_path`` (not full URL,
+    matching GA4's own landing-page dimension) is joined to Page via
+    ``page_id`` where resolvable - never assumed, only matched."""
+
+    __tablename__ = "ga4_page_daily"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_ga4_page_daily_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "date", "page_path_hash", "source", name="uq_ga4_page_daily_key"),
+        Index("ix_ga4_page_daily_site_id_date", "site_id", "date"),
+        Index("ix_ga4_page_daily_site_id_page_id", "site_id", "page_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    page_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    page_path_hash: Mapped[str] = mapped_column(String(40), nullable=False)
+    page_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    organic_sessions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    organic_engaged_sessions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    key_events: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conversions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    revenue: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(8))
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    import_id: Mapped[str | None] = mapped_column(String(32))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+# ------------------------------------------------ Phase 10: conversion intelligence
+CONVERSION_TYPES = (
+    "enquiry", "contact_form", "whatsapp", "phone", "qualified_lead", "booking", "purchase",
+)
+
+
+class ConversionGoalMapping(Base, TimestampMixin):
+    """Maps a raw source event name (a GA4 event name, or a webhook's own
+    event-type field) to one of CONVERSION_TYPES and whether it counts as
+    a *qualified* conversion - the mechanism that keeps "every WhatsApp
+    button click" from being treated as a qualified enquiry: a business
+    configures that mapping explicitly, it is never assumed."""
+
+    __tablename__ = "conversion_goal_mappings"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_conversion_goal_mappings_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "source_event_name", name="uq_conversion_goal_mappings_site_event"),
+        CheckConstraint(f"conversion_type in {CONVERSION_TYPES!r}", name="conversion_type_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_event_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    conversion_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_qualified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    typical_value: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(8))
+
+
+class ConversionEvent(Base):
+    """One real conversion occurrence. ``external_id`` + the unique
+    constraint below is the dedup/idempotency mechanism - the same GA4
+    event or webhook delivery replayed twice never creates a second row."""
+
+    __tablename__ = "conversion_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_conversion_events_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", "source", "external_id", name="uq_conversion_events_site_source_external_id"),
+        Index("ix_conversion_events_site_id_occurred_at", "site_id", "occurred_at"),
+        Index("ix_conversion_events_site_id_page_id", "site_id", "page_id"),
+        CheckConstraint(f"conversion_type in {CONVERSION_TYPES!r}", name="conversion_event_type_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(300), nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    conversion_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_qualified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    page_url: Mapped[str | None] = mapped_column(String(2048))
+    page_id: Mapped[str | None] = mapped_column(String(32))
+    value: Mapped[float | None] = mapped_column(Float)
+    currency: Mapped[str | None] = mapped_column(String(8))
+    raw_payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class SeoCostEntry(Base, TimestampMixin):
+    __tablename__ = "seo_cost_entries"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_seo_cost_entries_site_id_workspace_id",
+        ),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+FORECAST_SCENARIOS = ("conservative", "baseline", "optimistic")
+
+
+class RevenueForecastSnapshot(Base):
+    """One scenario-set of transparent, assumption-labelled projections.
+    Never a single point estimate - CLAUDE.md requires conservative/
+    baseline/optimistic scenarios, editable assumptions, and explicit
+    confidence, never a guarantee."""
+
+    __tablename__ = "revenue_forecast_snapshots"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_revenue_forecast_snapshots_site_id_workspace_id",
+        ),
+        Index("ix_revenue_forecast_snapshots_site_id_created_at", "site_id", "created_at"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    is_provisional: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    scenarios: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    assumptions: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class ConversionWebhookSecret(Base, TimestampMixin):
+    """One HMAC signing secret per site, for an authenticated CRM/webhook
+    conversion feed. Encrypted at rest (needs to be decryptable to verify
+    an HMAC, unlike a bearer token, which can stay hash-only)."""
+
+    __tablename__ = "conversion_webhook_secrets"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_conversion_webhook_secrets_site_id_workspace_id",
+        ),
+        UniqueConstraint("site_id", name="uq_conversion_webhook_secrets_site_id"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+# ------------------------------------------------------ Phase 11: agency platform
+# Deliberately NOT a new tenancy model. A user already belongs to multiple
+# workspaces via ordinary Membership rows (one per workspace, Phase 1) -
+# that is what actually grants or withholds data access, and it is
+# unchanged by any of this. AgencyClientLink is bookkeeping only: which
+# client workspaces does this agency workspace track for its consolidated
+# dashboard. It is never consulted for an access-control decision by
+# itself - every read still goes through the exact same
+# resolve_workspace() membership check every other route uses, per
+# client workspace. An agency employee with a link-visible client but no
+# personal Membership row in that client's workspace sees nothing for it.
+class AgencyClientLink(Base, TimestampMixin):
+    __tablename__ = "agency_client_links"
+    __table_args__ = (
+        UniqueConstraint("agency_workspace_id", "client_workspace_id", name="uq_agency_client_links_agency_client"),
+    )
+
+    id: Mapped[str] = pk_column()
+    agency_workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    client_workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    added_by_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class ClientReportConfig(Base, TimestampMixin):
+    """Per-client report branding/schedule, owned by the agency workspace
+    managing that client - not the client workspace itself (a client
+    does not configure how their own agency brands a report to them)."""
+
+    __tablename__ = "client_report_configs"
+    __table_args__ = (
+        UniqueConstraint("agency_workspace_id", "client_workspace_id", name="uq_client_report_configs_agency_client"),
+    )
+
+    id: Mapped[str] = pk_column()
+    agency_workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    client_workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    brand_name: Mapped[str | None] = mapped_column(String(200))
+    brand_logo_url: Mapped[str | None] = mapped_column(String(2048))
+    sections: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    schedule_frequency: Mapped[str] = mapped_column(String(20), default="manual", nullable=False)
+    last_generated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+# ------------------------------------------------------- Phase 11.5: Shopify
+SHOPIFY_RESOURCE_TYPES = ("product", "page", "collection")
+
+
+class ShopifyResourceVersion(Base):
+    """Shopify has no built-in version history for these fields, so
+    RankSEO keeps its own before/after record per change - the mechanism
+    'rollback' actually means here: write the stored previous value back
+    through the same update_* call that applied the change."""
+
+    __tablename__ = "shopify_resource_versions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "workspace_id"], ["sites.id", "sites.workspace_id"], ondelete="CASCADE",
+            name="fk_shopify_resource_versions_site_id_workspace_id",
+        ),
+        Index("ix_shopify_resource_versions_site_id_resource", "site_id", "resource_type", "resource_id"),
+        CheckConstraint(f"resource_type in {SHOPIFY_RESOURCE_TYPES!r}", name="shopify_resource_type_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    site_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(60), nullable=False)
+    previous_title_tag: Mapped[str | None] = mapped_column(String(300))
+    previous_description_tag: Mapped[str | None] = mapped_column(Text)
+    new_title_tag: Mapped[str | None] = mapped_column(String(300))
+    new_description_tag: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="applied", nullable=False)
+    applied_by_id: Mapped[str | None] = mapped_column(String(32))
+    applied_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    rolled_back_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+# ============================================================ Phase 12: billing
+# Plans are DATA, not hardcoded Python constants - CLAUDE.md: "do not
+# hardcode unvalidated commercial assumptions into the core
+# architecture." limits is a JSON dict (e.g. {"max_sites": 1,
+# "max_pages_per_crawl": 1000, "max_team_members": 3}); the enforcement
+# code (usage.py) reads these dynamically, so a plan's limits can change
+# without a migration or a deploy.
+class Plan(Base, TimestampMixin):
+    __tablename__ = "plans"
+    __table_args__ = (UniqueConstraint("code", name="uq_plans_code"),)
+
+    id: Mapped[str] = pk_column()
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    monthly_price_cents: Mapped[int | None] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
+    limits: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    features: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    stripe_price_id: Mapped[str | None] = mapped_column(String(120))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+SUBSCRIPTION_STATES = ("trialing", "active", "past_due", "canceled", "incomplete")
+
+
+class Subscription(Base, TimestampMixin):
+    __tablename__ = "subscriptions"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", name="uq_subscriptions_workspace_id"),
+        CheckConstraint(f"status in {SUBSCRIPTION_STATES!r}", name="subscription_status_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    plan_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="trialing", nullable=False)
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(120))
+    stripe_subscription_id: Mapped[str | None] = mapped_column(String(120))
+    current_period_start: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    current_period_end: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    canceled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class BillingWebhookEvent(Base):
+    """Every processed Stripe event, keyed by Stripe's own event id -
+    idempotent processing: a redelivered webhook (Stripe retries on any
+    non-2xx) is a safe no-op, never double-applied."""
+
+    __tablename__ = "billing_webhook_events"
+    __table_args__ = (UniqueConstraint("stripe_event_id", name="uq_billing_webhook_events_stripe_event_id"),)
+
+    id: Mapped[str] = pk_column()
+    stripe_event_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    workspace_id: Mapped[str | None] = mapped_column(String(32))
+    processed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+
+
+# ------------------------------------------------------- Phase 12.3: usage metering
+USAGE_METRICS = (
+    "sites", "pages_crawled", "crawl_jobs", "metadata_candidates", "publishing_operations",
+    "experiments", "competitor_monitors", "team_members", "api_requests",
+)
+
+
+class UsageCounter(Base):
+    """One row per (workspace, metric, period). Incremented with a
+    single atomic UPDATE (see usage.py::increment) - safe under
+    concurrent writers without an explicit row lock, because a single
+    UPDATE ... SET count = count + 1 is already atomic at the database
+    engine level on both SQLite and PostgreSQL."""
+
+    __tablename__ = "usage_counters"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "metric", "period", name="uq_usage_counters_workspace_metric_period"),
+        CheckConstraint(f"metric in {USAGE_METRICS!r}", name="usage_metric_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    metric: Mapped[str] = mapped_column(String(40), nullable=False)
+    period: Mapped[str] = mapped_column(String(10), nullable=False)  # "YYYY-MM", operational quota window - distinct from the commercial subscription period
+    count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+# --------------------------------------------------------- Phase 12.5/12.6: admin/privacy
+class AccountDeletionRequest(Base, TimestampMixin):
+    __tablename__ = "account_deletion_requests"
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    user_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    requested_by_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    scheduled_for: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class PlatformAlert(Base):
+    """An operational alert a platform admin should see - job failure
+    spikes, a connection in persistent error state, etc. Not a customer-
+    facing notification."""
+
+    __tablename__ = "platform_alerts"
+    __table_args__ = (Index("ix_platform_alerts_created_at_resolved", "created_at", "resolved_at"),)
+
+    id: Mapped[str] = pk_column()
+    severity: Mapped[str] = mapped_column(String(20), default="warning", nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    summary: Mapped[str] = mapped_column(String(300), nullable=False)
+    detail: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    workspace_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

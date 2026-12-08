@@ -173,6 +173,18 @@ def memberships_for(db: Session, user: User) -> list[tuple[Workspace, str, int]]
     return [(workspace, role, int(count or 0)) for workspace, role, count in rows]
 
 
+def _reject_if_suspended(workspace: Workspace) -> None:
+    """A platform admin's suspend action (Phase 12.5) must actually stop
+    use of the product, not just flip a flag nothing reads - enforced
+    here, the one chokepoint every workspace- and site-scoped request
+    resolves through, rather than at each individual route."""
+    if workspace.suspended_at is not None:
+        raise api_error(
+            status.HTTP_403_FORBIDDEN, "workspace_suspended",
+            f"This workspace has been suspended: {workspace.suspended_reason or 'no reason given'}. Contact support.",
+        )
+
+
 def resolve_workspace(db: Session, principal: Principal, workspace_id: str) -> WorkspaceContext:
     row = db.execute(
         select(Workspace, Membership.role)
@@ -182,6 +194,7 @@ def resolve_workspace(db: Session, principal: Principal, workspace_id: str) -> W
     if row is None:
         raise api_error(status.HTTP_404_NOT_FOUND, "workspace_not_found", "Workspace not found.")
     workspace, role = row
+    _reject_if_suspended(workspace)
     return WorkspaceContext(workspace=workspace, role=role, principal=principal)
 
 
@@ -246,6 +259,7 @@ def resolve_site(db: Session, principal: Principal, site_id: str) -> SiteContext
     if row is None:
         raise api_error(status.HTTP_404_NOT_FOUND, "site_not_found", "Site not found.")
     site, workspace, role = row
+    _reject_if_suspended(workspace)
     return SiteContext(
         site=site,
         workspace=WorkspaceContext(workspace=workspace, role=role, principal=principal),
@@ -288,6 +302,35 @@ def workspace_role_guard(role: str) -> Callable[[WorkspaceContext], WorkspaceCon
 
 WorkspaceEditorDep = Annotated[WorkspaceContext, Depends(workspace_role_guard(ROLE_EDITOR))]
 WorkspaceOwnerDep = Annotated[WorkspaceContext, Depends(workspace_role_guard(ROLE_OWNER))]
+
+
+def require_platform_admin(principal: PrincipalDep) -> Principal:
+    """Phase 12.5: reuses User.is_platform_admin (already part of the
+    Phase 1 schema) rather than inventing a second admin flag. This is
+    deliberately independent of workspace membership - a platform
+    admin's access is to RankSEO's own operational data, never a
+    bypass of tenant isolation on a specific workspace's content."""
+    if not principal.user.is_platform_admin:
+        raise api_error(status.HTTP_403_FORBIDDEN, "platform_admin_required", "This action requires platform administrator access.")
+    return principal
+
+
+PlatformAdminDep = Annotated[Principal, Depends(require_platform_admin)]
+
+
+def require_platform_admin_csrf(principal: CsrfPrincipalDep) -> Principal:
+    """Same gate as require_platform_admin, but for state-changing admin
+    routes (suspend/unsuspend a workspace, resolve an alert) - every
+    other mutating dependency in this module (WorkspaceCsrfDep,
+    SiteCsrfDep) requires a matching X-CSRF-Token header via
+    CsrfPrincipalDep; the platform-admin surface had been the one
+    inconsistent exception, depending on the non-CSRF PrincipalDep."""
+    if not principal.user.is_platform_admin:
+        raise api_error(status.HTTP_403_FORBIDDEN, "platform_admin_required", "This action requires platform administrator access.")
+    return principal
+
+
+PlatformAdminCsrfDep = Annotated[Principal, Depends(require_platform_admin_csrf)]
 
 
 # ------------------------------------------------------------------ paging
