@@ -58,7 +58,7 @@ const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
   },
 ];
 
-const PUBLIC_ROUTES = ["/sign-in", "/setup"];
+const PUBLIC_ROUTES = ["/sign-in", "/setup", "/welcome"];
 
 function Logo() {
   return (

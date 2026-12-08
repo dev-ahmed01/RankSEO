@@ -290,6 +290,20 @@ WorkspaceEditorDep = Annotated[WorkspaceContext, Depends(workspace_role_guard(RO
 WorkspaceOwnerDep = Annotated[WorkspaceContext, Depends(workspace_role_guard(ROLE_OWNER))]
 
 
+def require_platform_admin(principal: PrincipalDep) -> Principal:
+    """Phase 12.5: reuses User.is_platform_admin (already part of the
+    Phase 1 schema) rather than inventing a second admin flag. This is
+    deliberately independent of workspace membership - a platform
+    admin's access is to RankSEO's own operational data, never a
+    bypass of tenant isolation on a specific workspace's content."""
+    if not principal.user.is_platform_admin:
+        raise api_error(status.HTTP_403_FORBIDDEN, "platform_admin_required", "This action requires platform administrator access.")
+    return principal
+
+
+PlatformAdminDep = Annotated[Principal, Depends(require_platform_admin)]
+
+
 # ------------------------------------------------------------------ paging
 @dataclass(slots=True)
 class Pagination:

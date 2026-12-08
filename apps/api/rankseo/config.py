@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     shopify_client_secret: str = ""
     shopify_redirect_uri: str = "http://localhost:8000/api/v1/integrations/shopify/callback"
 
+    # --- billing (Phase 12.2) ---
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    billing_success_url: str = "http://localhost:3000/settings/billing?status=success"
+    billing_cancel_url: str = "http://localhost:3000/settings/billing?status=cancelled"
+
     # --- imports ---
     import_max_bytes: int = 25_000_000
     import_max_rows: int = 500_000

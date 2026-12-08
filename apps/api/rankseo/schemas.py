@@ -1475,6 +1475,33 @@ class AgencyDashboardOut(BaseModel):
     clients: list[AgencyClientSummaryOut]
 
 
+class PlanOut(BaseModel):
+    id: str
+    code: str
+    name: str
+    monthly_price_cents: int | None
+    currency: str
+    limits: dict[str, Any]
+    features: list[str]
+
+
+class SubscriptionOut(BaseModel):
+    plan_code: str | None
+    status: str
+    current_period_end: datetime | None
+    cancel_at_period_end: bool
+
+
+class CheckoutSessionOut(BaseModel):
+    checkout_url: str
+
+
+class UsageMetricOut(BaseModel):
+    metric: str
+    count: int
+    limit: int | None
+
+
 class MarketplaceEntryOut(BaseModel):
     provider: str
     display_name: str

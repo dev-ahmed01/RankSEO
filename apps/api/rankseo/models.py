@@ -122,6 +122,9 @@ class Workspace(Base, TimestampMixin):
     slug: Mapped[str] = mapped_column(String(80), nullable=False, unique=True, index=True)
     kind: Mapped[str] = mapped_column(String(10), default=WORKSPACE_KIND_LIVE, nullable=False)
     created_by_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("users.id", ondelete="SET NULL"))
+    suspended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    suspended_reason: Mapped[str | None] = mapped_column(Text)
+    suspended_by_id: Mapped[str | None] = mapped_column(String(32))
 
     memberships: Mapped[list[Membership]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
     sites: Mapped[list[Site]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
@@ -2334,3 +2337,123 @@ class ShopifyResourceVersion(Base):
     applied_by_id: Mapped[str | None] = mapped_column(String(32))
     applied_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
     rolled_back_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+# ============================================================ Phase 12: billing
+# Plans are DATA, not hardcoded Python constants - CLAUDE.md: "do not
+# hardcode unvalidated commercial assumptions into the core
+# architecture." limits is a JSON dict (e.g. {"max_sites": 1,
+# "max_pages_per_crawl": 1000, "max_team_members": 3}); the enforcement
+# code (usage.py) reads these dynamically, so a plan's limits can change
+# without a migration or a deploy.
+class Plan(Base, TimestampMixin):
+    __tablename__ = "plans"
+    __table_args__ = (UniqueConstraint("code", name="uq_plans_code"),)
+
+    id: Mapped[str] = pk_column()
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    monthly_price_cents: Mapped[int | None] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
+    limits: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    features: Mapped[list[str]] = mapped_column(default=list, nullable=False)
+    stripe_price_id: Mapped[str | None] = mapped_column(String(120))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+SUBSCRIPTION_STATES = ("trialing", "active", "past_due", "canceled", "incomplete")
+
+
+class Subscription(Base, TimestampMixin):
+    __tablename__ = "subscriptions"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", name="uq_subscriptions_workspace_id"),
+        CheckConstraint(f"status in {SUBSCRIPTION_STATES!r}", name="subscription_status_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    plan_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="trialing", nullable=False)
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(120))
+    stripe_subscription_id: Mapped[str | None] = mapped_column(String(120))
+    current_period_start: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    current_period_end: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    canceled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class BillingWebhookEvent(Base):
+    """Every processed Stripe event, keyed by Stripe's own event id -
+    idempotent processing: a redelivered webhook (Stripe retries on any
+    non-2xx) is a safe no-op, never double-applied."""
+
+    __tablename__ = "billing_webhook_events"
+    __table_args__ = (UniqueConstraint("stripe_event_id", name="uq_billing_webhook_events_stripe_event_id"),)
+
+    id: Mapped[str] = pk_column()
+    stripe_event_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    workspace_id: Mapped[str | None] = mapped_column(String(32))
+    processed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+
+
+# ------------------------------------------------------- Phase 12.3: usage metering
+USAGE_METRICS = (
+    "sites", "pages_crawled", "crawl_jobs", "metadata_candidates", "publishing_operations",
+    "experiments", "competitor_monitors", "team_members", "api_requests",
+)
+
+
+class UsageCounter(Base):
+    """One row per (workspace, metric, period). Incremented with a
+    single atomic UPDATE (see usage.py::increment) - safe under
+    concurrent writers without an explicit row lock, because a single
+    UPDATE ... SET count = count + 1 is already atomic at the database
+    engine level on both SQLite and PostgreSQL."""
+
+    __tablename__ = "usage_counters"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "metric", "period", name="uq_usage_counters_workspace_metric_period"),
+        CheckConstraint(f"metric in {USAGE_METRICS!r}", name="usage_metric_valid"),
+    )
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str] = mapped_column(String(32), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    metric: Mapped[str] = mapped_column(String(40), nullable=False)
+    period: Mapped[str] = mapped_column(String(10), nullable=False)  # "YYYY-MM", operational quota window - distinct from the commercial subscription period
+    count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+# --------------------------------------------------------- Phase 12.5/12.6: admin/privacy
+class AccountDeletionRequest(Base, TimestampMixin):
+    __tablename__ = "account_deletion_requests"
+
+    id: Mapped[str] = pk_column()
+    workspace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    user_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    requested_by_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    scheduled_for: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class PlatformAlert(Base):
+    """An operational alert a platform admin should see - job failure
+    spikes, a connection in persistent error state, etc. Not a customer-
+    facing notification."""
+
+    __tablename__ = "platform_alerts"
+    __table_args__ = (Index("ix_platform_alerts_created_at_resolved", "created_at", "resolved_at"),)
+
+    id: Mapped[str] = pk_column()
+    severity: Mapped[str] = mapped_column(String(20), default="warning", nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    summary: Mapped[str] = mapped_column(String(300), nullable=False)
+    detail: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
+    workspace_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

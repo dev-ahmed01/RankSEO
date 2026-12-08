@@ -1238,3 +1238,13 @@ export interface ConversionEvent {
   currency: string | null;
   created_at: string;
 }
+
+export interface Plan {
+  id: string;
+  code: string;
+  name: string;
+  monthly_price_cents: number | null;
+  currency: string;
+  limits: Record<string, number>;
+  features: string[];
+}
