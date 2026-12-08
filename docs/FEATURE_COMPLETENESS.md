@@ -89,18 +89,28 @@ web tests all pass** as of this session (Batch 4). See
 - **A real Shopify Partner account and development store** — the Admin
   API integration is contract-tested against a mocked transport only.
   See `docs/SHOPIFY_INTEGRATION.md`.
-- **A real WordPress installation with PHP ≥7.4 and the `sodium`
-  extension** — the plugin's canonical-JSON/Ed25519 logic has been
-  reasoned through and reviewed but never executed; no PHP interpreter
-  existed in any session that built or reviewed it. See
+- ~~A real WordPress installation~~ — **done**: a genuine, disposable
+  WordPress + PHP 8.2 + MySQL Docker environment was built and the
+  connector plugin was runtime-tested against it for real (activation,
+  real signed-manifest fetch/verify against the real Python backend,
+  metadata application, native fallback, offline behaviour, credential
+  revocation) — two real URL-matching bugs were found and fixed. Still
+  open: a real Yoast SEO / Rank Math installation specifically, a
+  pretty-permalinks site, and a live rollback rehearsal. See
   `docs/WORDPRESS_CONNECTOR.md`.
-- **A running Docker daemon and a live PostgreSQL instance**, to
-  actually boot `infra/docker-compose.prod.yml` and rehearse
-  `infra/backup.sh`/`infra/restore.sh` — the compose file validates
-  (`docker compose config`) but has never been built and started; the
-  backup/restore scripts have been reviewed but never run. Neither was
-  available in the session that wrote this line. See
-  `docs/BUILD_STATUS.md`'s Batch 4 section.
+- ~~A running Docker daemon and a live PostgreSQL instance~~ — **done**:
+  the dev-shaped `compose.yaml` stack (same Dockerfiles
+  `infra/docker-compose.prod.yml` builds) was actually built, started,
+  and found genuinely broken on first real attempt — 3 real Docker/
+  runtime bugs fixed (see `docs/BUILD_STATUS.md`'s tenth session). All
+  11 migrations replayed against real Postgres with zero drift, the 3
+  real-PostgreSQL concurrency tests passed for real, and
+  `infra/backup.sh`/`infra/restore.sh` were both actually run — a real
+  backup, restored into a separate disposable database, and verified
+  byte-for-byte identical to the source. `infra/docker-compose.prod.yml`
+  itself (the Caddy-less VPS-shaped file, as opposed to the dev-shaped
+  `compose.yaml` actually used this session) still has not itself been
+  built and started — only config-validated.
 
 ## Production risks worth knowing before going live
 

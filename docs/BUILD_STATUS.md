@@ -1,14 +1,163 @@
 # RankSEO — build status
 
-Last updated: 2026-12-08 (ninth session — final security/runtime
-assessment ahead of first production deployment). **PRs #1-4 (Phases
-1-9 plus the production-readiness/handoff branch) are now merged into
-`main`.** PR #5 (Phases 10-12, branch `feat/batch-4-phases-10-12`) is
-open against `main`, mergeable, CI-green, **not yet merged — awaiting
-explicit authorisation**, same as every prior PR in this project. See
-`docs/BATCH_4_IMPLEMENTATION.md` for the full Phase 10-12 overview and
-the section immediately below for this session's security review and
-fixes.
+Last updated: 2026-12-08 (tenth session — local Docker runtime
+validation, now that Docker Desktop became available on this machine).
+**PRs #1-4 are merged into `main`.** PR #5 (Phases 10-12, branch
+`feat/batch-4-phases-10-12`) is open against `main`, mergeable,
+CI-green, **not yet merged — awaiting explicit authorisation**. See
+`docs/BATCH_4_IMPLEMENTATION.md` for the Phase 10-12 overview and the
+section immediately below for this session's real, executed runtime
+validation (the ninth session's security review follows after it).
+
+## Tenth session: real local Docker runtime validation — 5 genuine bugs found and fixed
+
+The ninth session's own honest limitation ("Docker Desktop's GUI
+application is not installed on this machine... could not actually
+build/start the production stack") no longer applied this session —
+Docker Desktop was available and fully functional
+(`docker version`/`docker info`/`hello-world` all confirmed working:
+Docker Engine 29.9.3, Linux containers via the WSL2 backend, 12 CPUs,
+3.67 GiB available to the Docker VM). Per the brief, this session
+**built and ran the real stack locally** (not the Contabo VPS — nothing
+was deployed anywhere) and found real defects that had never actually
+been exercised before, because no prior session had a working Docker
+daemon to run `docker compose up` against this project's own images.
+
+### 5 real, confirmed, fixed defects
+
+| # | Defect | How found | Fix |
+|---|---|---|---|
+| 1 | `apps/web/Dockerfile`'s `COPY --from=builder /app/public ./public` failed outright — **`apps/web/public/` did not exist in this repo at all.** The web image had apparently never been built end-to-end in any prior session. | `docker compose build` failed on this exact step | Added `apps/web/public/.gitkeep` |
+| 2 | **Every Python import failed at container runtime** (`ModuleNotFoundError: No module named 'sqlalchemy'`) for `api`/`worker`/`migrate`. `pip install --user` in the builder stage installs to `/root/.local`, but the runtime stage drops to a non-root user whose `$HOME` is `/home/rankseo`, so Python never looked there — and even with `PYTHONPATH` corrected, `/root` itself is `0700` (root-only), blocking traversal regardless. | Running the built image directly (`docker run rankseo-api ... python -c "import sqlalchemy"`) | Added `PYTHONPATH=/root/.local/lib/python3.12/site-packages` **and** `RUN chmod 755 /root && chmod -R a+rX /root/.local` in `apps/api/Dockerfile` |
+| 3 | **The same-origin API proxy silently pointed at the wrong host in every containerized deployment ever built.** `next.config.ts`'s `rewrites()` reads `process.env.RANKSEO_API_ORIGIN` at `next build` time (baked into `.next`'s routes manifest); setting it at `docker run`/compose `environment:` time — which every compose file in this repo did, and which the Dockerfile's own comment incorrectly claimed was sufficient — has no effect once the image is built. Every web container defaulted to proxying to `127.0.0.1:8000`, unreachable from inside its own container. | `curl http://localhost:3000/api/v1/health` through the real running web container returned `Internal Server Error`; logs showed `ECONNREFUSED 127.0.0.1:8000` | Added `ARG RANKSEO_API_ORIGIN=http://api:8000` + `ENV` in `apps/web/Dockerfile`'s builder stage, and `build.args` in both `compose.yaml` and `infra/docker-compose.prod.yml` |
+| 4 | **The production Next.js server was unreachable on its own loopback interface.** Docker sets `$HOSTNAME` to the container ID for every container; the standalone `server.js` Next.js ships reads `process.env.HOSTNAME \|\| '0.0.0.0'` as its bind address, so it bound only to the container's external bridge IP, never `127.0.0.1` — breaking the container's own `HEALTHCHECK` and anything else inside the container trying to reach it locally. | `docker exec` into the web container and calling `http://127.0.0.1:3000` directly returned `ECONNREFUSED`, while the host's published port worked (Docker's NAT routes straight to the container's real IP, masking the problem from outside) | Added `ENV HOSTNAME=0.0.0.0` in `apps/web/Dockerfile`'s runtime stage |
+| 5 | **`GET /sites/{id}/revenue/attribution`, `GET /sites/{id}/content/linking-stats`, and the `content_intelligence` background job all crashed** (`AttributeError: '...' object has no attribute '__dict__'`) whenever they had real, non-empty results to serialise — three separate call sites doing `result.__dict__` on a `@dataclass(slots=True)` instance, which has no instance `__dict__` by design. The `content_intelligence` job's crash happened *after* committing all its real work, so it was reported as a failed job despite succeeding. | Clicking through the real running dashboard: Overview, then Content Intelligence's "Run now" | All three changed to `dataclasses.asdict(...)`; 3 new regression tests added (`test_content_intelligence.py` x2, `test_revenue_intelligence.py` x1) that actually exercise the job-queue/route path, not just the underlying function directly, since that's exactly what every existing test for these three code paths had never done |
+
+A sixth, separate PostgreSQL-specific defect was also found and fixed:
+**`PostgreSQL has no `min(boolean)` aggregate`** — `rankseo/services/analytics.py`'s
+site-overview query crashed (`psycopg.errors.UndefinedFunction`) the
+first time it ever ran against real Postgres instead of SQLite (where
+booleans are just integers, so `min()` works by accident).
+`rankseo/api/search.py` already carried the identical fix
+(`cast(..., Integer)`) for an equivalent query from some earlier,
+unrecorded occasion — this one path had just never been brought in
+line with it. Fixed the same way.
+
+### What was actually run, in order
+
+1. **Docker environment verification**: `docker version`, `docker info`,
+   `docker compose version`, `docker context ls`, `docker ps`,
+   `docker run --rm hello-world` — all succeeded. An already-running
+   `rankseo-db-1` container (this repo's own `compose.yaml`, project
+   `rankseo`, empty database) was found and reused rather than reset,
+   per the brief's own instruction not to delete existing volumes.
+2. **Local configuration**: a fresh `apps/api/.env` was generated for
+   this session (strong random `RANKSEO_SECRET_KEY`/
+   `RANKSEO_TOKEN_ENCRYPTION_KEY`, `RANKSEO_ENV=development` since this
+   is plain `http://localhost`, not a public domain), gitignored, never
+   committed. No paid API keys configured or required.
+3. **Build and start**: `docker compose -p rankseo build` /
+   `up -d` (the repo's own root `compose.yaml` — not
+   `infra/docker-compose.prod.yml`, which is the separate, Caddy-less
+   VPS-shaped file; local validation used the simpler dev-shaped
+   compose file, which already matches this session's own "no public
+   domain, no TLS, Postgres not publicly exposed" requirements). All 11
+   migrations applied cleanly to a real, empty Postgres database. All
+   four containers (`db`, `api`, `worker`, `web`) reported **healthy**
+   after the fixes above; before them, `web`/`worker` were falsely
+   unhealthy or genuinely broken.
+4. **Initial access**: `rankseo.cli create-owner` (real bootstrap
+   owner, platform admin), `rankseo.cli seed-demo --run-intelligence`
+   (both labelled demo workspaces, kind=`demo`, clearly distinct from
+   the real `kind=live` owner workspace created by `create-owner`).
+   Logged in through a real browser session (`claude-in-chrome`),
+   confirmed the full sidebar, and manually ran a Technical SEO audit
+   and a Content Intelligence pass against the real seeded fixture data
+   through the real worker and real Postgres.
+5. **Module tour** (real browser session, real data, no mockups):
+   Overview, Websites, Pages, Search Intelligence, Opportunities,
+   Technical SEO (ran a real audit — 21 issues detected on the fixture),
+   Content Intelligence (ran a real pass — found this session's bug #5
+   above), Internal Linking (real similarity-scored recommendations),
+   Competitors, Geographic Intelligence, AI Search Intelligence,
+   Optimisation (bulk-generate ran — 0 candidates, correctly, since
+   every demo page already has metadata), Publishing, Experiments,
+   Learning Intelligence, Revenue Intelligence, Integrations (correct
+   "not configured on this server" state for Google, with exact setup
+   steps), Activity log (real audit trail of everything just done),
+   Settings. No other "Something went wrong" error encountered after
+   the bug-5 fixes above; every honest empty state (no experiments yet,
+   no competitors registered, insufficient revenue data, etc.) rendered
+   as designed, not as an error.
+6. **PostgreSQL concurrency tests**: `RANKSEO_TEST_POSTGRES_URL=...
+   pytest tests/test_concurrency_postgres.py` — **all 3 pass**, for
+   real, against the running container (`4m41s`). Migration drift was
+   re-checked directly against this same live Postgres database (not
+   SQLite): `alembic upgrade head` (11/11 applied) then
+   `alembic revision --autogenerate` produced an empty migration — zero
+   drift, confirmed against real Postgres, not just SQLite, for the
+   first time.
+7. **Backup and restore**: ran the actual `infra/backup.sh` via a
+   one-off container against the live `db` (688 KB `pg_dump --format=custom`
+   file produced). Restored it into a **separate, disposable**
+   `rankseo_restore_test` database via the actual `infra/restore.sh`
+   (never touching the live `rankseo` database) and compared: row
+   counts across 7 key tables matched exactly, and an MD5 content
+   checksum of the `sites` table matched byte-for-byte between live and
+   restored. Both application containers and the database container
+   were then restarted; all data was confirmed still present
+   afterward (opportunity count unchanged at 59).
+8. **WordPress connector runtime testing**: a genuinely isolated,
+   temporary WordPress + MariaDB + PHP 8.2 stack
+   (`infra/docker-compose.wordpress-test.yml`, not part of the
+   product's own deployment, torn down with `-v` at the end of this
+   session). Full real validation — see `docs/WORDPRESS_CONNECTOR.md`
+   for the complete table of what passed, the two bugs found and fixed
+   there (both URL-matching defects, not security issues), and what
+   remains genuinely untested (Yoast/Rank Math installations
+   specifically, a pretty-permalinks site, a live rollback rehearsal).
+   The plugin was packaged as an installable ZIP (`packages/
+   wordpress-connector/rankseo-connector.zip`, gitignored, rebuilt from
+   source on demand) only after this validation succeeded.
+9. **Final regression**: 764 backend tests pass (was 759 after the
+   ninth session's security fixes; +5 from this session's new
+   regression tests, net of a couple of re-collected tests), `ruff`
+   clean, `tsc --noEmit` clean, web 22/22, connector-SDK 16/16, zero
+   Alembic drift against real Postgres. All 4 containers reported
+   `healthy` by `docker compose ps` at the end of this session.
+
+### Resource consumption, measured (idle, after the demo fixtures were seeded)
+
+| Container | Memory | Image size |
+|---|---|---|
+| `db` (postgres:16-alpine) | 40 MB | (base image, not rebuilt) |
+| `api` | 101 MB | 342 MB |
+| `worker` | 78 MB | 342 MB (same image as `api`, different command) |
+| `web` | 46 MB | 428 MB |
+
+Total idle footprint: **~265 MB RAM** across all four application
+containers — comfortably inside the production compose file's own
+documented ~4.5 GB ceiling, on a Docker VM that itself only had 3.67 GiB
+available in this session's environment.
+
+### How to start/stop this local stack again
+
+```bash
+# from the repository root, with apps/api/.env already present
+docker compose -p rankseo up -d          # start (builds images on first run)
+docker compose -p rankseo ps             # check health
+docker compose -p rankseo logs -f api    # tail a service's logs
+docker compose -p rankseo down           # stop (keeps the named volume - data persists)
+docker compose -p rankseo down -v        # stop AND delete all data (irreversible)
+```
+
+### Outstanding, unchanged by this session
+
+Live Google OAuth (GSC/GA4), a real Stripe account, a real Shopify
+Partner/development store — none were enabled or tested this session,
+per the brief's own instruction to keep them disabled until real
+credentials exist. Nothing was deployed to Contabo; nothing on any
+customer website was touched. PR #5 remains open, unmerged.
 
 ## Ninth session: final security review and runtime verification
 

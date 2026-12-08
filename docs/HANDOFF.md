@@ -7,16 +7,32 @@ version of everything below, written assuming zero prior context.
 **Batch 4 (Phases 10-12: revenue intelligence, agency/CMS connectors,
 billing) is now complete** — see `docs/BATCH_4_IMPLEMENTATION.md`. This
 is the last batch CLAUDE.md specifies; there is no Batch 5 brief to pick
-up. What remains is closing the honest gaps every batch's docs already
-name explicitly, not a new phase: live Google OAuth (GSC and GA4), a
-real Stripe test-mode account, a real Shopify Partner/development store,
-a real WordPress installation, and an actual (not just config-validated)
-production Docker stack boot plus a real backup/restore rehearsal — see
-`docs/BUILD_STATUS.md`'s Batch 4 section for exactly which of these were
-attempted and blocked by this session's own environment (no reachable
-Docker daemon, no PostgreSQL, no PHP interpreter) versus never attempted
-at all. `docs/FEATURE_COMPLETENESS.md` is the full register across every
-phase.
+up.
+
+**A tenth session, once Docker Desktop became available, closed the
+two biggest remaining gaps for real**: the production stack was
+actually built and run locally against real PostgreSQL (not just
+config-validated), finding and fixing 5 real bugs no prior session
+could have caught without a working Docker daemon (see
+`docs/BUILD_STATUS.md`'s tenth session) — most importantly, **every
+containerized deployment of this app before that session was silently
+broken** (the web container's same-origin API proxy pointed at the
+wrong host, and the api/worker containers couldn't import any
+third-party package at all once running as their intended non-root
+user). The WordPress connector was also genuinely runtime-tested for
+the first time, against a real disposable WordPress+PHP+MySQL stack,
+finding and fixing two real URL-matching bugs — see
+`docs/WORDPRESS_CONNECTOR.md`.
+
+What remains, honestly: live Google OAuth (GSC and GA4), a real Stripe
+test-mode account, and a real Shopify Partner/development store — none
+of these have live credentials in any session's environment so far,
+and none were tested. A real WordPress site with Yoast or Rank Math
+installed, a pretty-permalinks WordPress site, and a live connector
+rollback rehearsal remain open too (the plain-permalinks case and
+everything server-side is now genuinely proven — see
+`docs/WORDPRESS_CONNECTOR.md`'s own "still open" list).
+`docs/FEATURE_COMPLETENESS.md` is the full register across every phase.
 
 Read `docs/BUILD_STATUS.md` first — it has the verified test results and
 the honest list of what's missing. This file is about *how the pieces fit

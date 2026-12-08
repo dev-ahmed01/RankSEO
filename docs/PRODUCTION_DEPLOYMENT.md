@@ -14,6 +14,28 @@ command below is a prepared, exact command for someone with real SSH
 access to run deliberately — this document does not execute any of
 them itself.
 
+**Update, local validation session**: `apps/api/Dockerfile` and
+`apps/web/Dockerfile` — the exact two Dockerfiles this production
+compose file builds — were genuinely built and run end-to-end for the
+first time this session, locally, against a real PostgreSQL container
+(not this VPS; nothing here was deployed anywhere). Three real defects
+were found and fixed (a missing `apps/web/public/` directory breaking
+the web image build entirely; every Python import failing at runtime
+because `pip install --user`'s files under `/root/.local` were
+unreadable by the non-root runtime user; and the same-origin API proxy
+silently pointing at the wrong host in every container because
+`RANKSEO_API_ORIGIN` must be set at **build** time, not just container
+`environment:`, for `next.config.ts`'s `rewrites()` to pick it up).
+`compose.yaml`'s `web` service now passes `build.args:
+RANKSEO_API_ORIGIN` for exactly this reason — this production file's
+own `web` service already does too. See `docs/BUILD_STATUS.md`'s tenth
+session for the full list and exactly how each was found. **This
+production compose file's own container builds have not themselves
+been run this session** (only the simpler dev-shaped `compose.yaml`
+was) — the fixes are in the shared Dockerfiles both files build from,
+so they apply here too, but re-run this file's own build before trusting
+it blindly on the real VPS.
+
 ## 0. Server resource assessment (run this on the real VPS first)
 
 Before touching anything, confirm the server actually has headroom for
