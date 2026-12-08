@@ -8,6 +8,7 @@ from fastapi import APIRouter, Query, status
 from sqlalchemy import func, or_, select
 
 from ..audit import record_audit
+from ..billing.usage import plan_limits
 from ..config import get_settings
 from ..db import utcnow
 from ..deps import (
@@ -76,14 +77,14 @@ def start_crawl(payload: StartCrawlRequest, context: SiteEditorDep, db: SessionD
     context.require_verified()
     settings = get_settings()
     site = context.site
+    requested_pages = int(payload.max_pages or site.crawl_max_pages or settings.crawl_max_pages)
+    plan_max_pages = plan_limits(db, site.workspace_id).get("max_pages_per_crawl")
+    pages_cap = min(settings.crawl_max_pages_cap, plan_max_pages) if plan_max_pages is not None else settings.crawl_max_pages_cap
     run = CrawlRun(
         workspace_id=site.workspace_id,
         site_id=site.id,
         trigger="manual",
-        max_pages=min(
-            int(payload.max_pages or site.crawl_max_pages or settings.crawl_max_pages),
-            settings.crawl_max_pages_cap,
-        ),
+        max_pages=min(requested_pages, pages_cap),
         max_depth=int(payload.max_depth or settings.crawl_max_depth),
         requests_per_second=float(
             payload.requests_per_second or site.crawl_requests_per_second or settings.crawl_requests_per_second

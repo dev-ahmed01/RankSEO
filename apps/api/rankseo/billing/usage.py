@@ -38,7 +38,7 @@ def _current_period(today: date | None = None) -> str:
     return f"{d.year:04d}-{d.month:02d}"
 
 
-def _plan_limits(session: Session, workspace_id: str) -> dict:
+def plan_limits(session: Session, workspace_id: str) -> dict:
     subscription = session.execute(select(Subscription).where(Subscription.workspace_id == workspace_id)).scalar_one_or_none()
     if subscription is None:
         return DEFAULT_LIMITS
@@ -60,7 +60,7 @@ def get_usage(session: Session, workspace_id: str, metric: str, *, period: str |
     counter = session.execute(
         select(UsageCounter).where(UsageCounter.workspace_id == workspace_id, UsageCounter.metric == metric, UsageCounter.period == row_period)
     ).scalar_one_or_none()
-    limits = _plan_limits(session, workspace_id)
+    limits = plan_limits(session, workspace_id)
     limit_key = f"max_{metric}" if not metric.startswith("max_") else metric
     return UsageSnapshot(metric=metric, count=counter.count if counter else 0, limit=limits.get(limit_key))
 
@@ -69,13 +69,30 @@ def check_limit(session: Session, workspace_id: str, metric: str, limit_key: str
     """Raises UsageLimitExceeded if the workspace is already at or over
     its plan's limit for this metric. Call BEFORE the action that would
     increment, not after - this is an admission check, not a report."""
-    limits = _plan_limits(session, workspace_id)
+    limits = plan_limits(session, workspace_id)
     limit = limits.get(limit_key)
     if limit is None:
         return  # no configured limit for this metric - unbounded by design, not a missing signal
     snapshot = get_usage(session, workspace_id, metric, period=period)
     if snapshot.count >= limit:
         raise UsageLimitExceeded(metric, limit, snapshot.count)
+
+
+def check_standing_limit(session: Session, workspace_id: str, limit_key: str, current_count: int) -> None:
+    """For cumulative/standing resources (sites, team members, competitor
+    monitors) where the limit is against the live count of existing rows -
+    unlike check_limit/increment's period-keyed counters below, which fit
+    metered, monthly-resetting actions (crawl jobs, API requests) but
+    would incorrectly let a standing resource's limit "reset" every
+    month even though the rows it counts never went away. Callers pass
+    the real current count (e.g. a COUNT(*) of Site rows for this
+    workspace), not a UsageCounter row."""
+    limits = plan_limits(session, workspace_id)
+    limit = limits.get(limit_key)
+    if limit is None:
+        return  # no configured limit for this metric - unbounded by design
+    if current_count >= limit:
+        raise UsageLimitExceeded(limit_key, limit, current_count)
 
 
 def increment(session: Session, workspace_id: str, metric: str, *, by: int = 1, period: str | None = None) -> int:

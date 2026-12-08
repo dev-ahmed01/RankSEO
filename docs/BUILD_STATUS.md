@@ -1,14 +1,79 @@
 # RankSEO — build status
 
-Last updated: 2026-12-08 (eighth session — Batch 4, Phases 10-12,
-**complete**). Branch `feat/batch-4-phases-10-12` (from
-`feat/batch-3-phases-7-9`, PR #3, itself stacked on PR #2, itself
-stacked on PR #1). **None of PR #1, #2, or #3 has been merged or
-deployed.** This session resumed from a prior usage-limited session
-that had committed Phase 10 and Phase 11 (`b40bf9f`, `1a2bd4a`) and left
-Phase 12 (billing/usage/admin/privacy) fully written but uncommitted,
-with web regression testing in progress. See
-`docs/BATCH_4_IMPLEMENTATION.md` for the full phase-by-phase overview.
+Last updated: 2026-12-08 (ninth session — final security/runtime
+assessment ahead of first production deployment). **PRs #1-4 (Phases
+1-9 plus the production-readiness/handoff branch) are now merged into
+`main`.** PR #5 (Phases 10-12, branch `feat/batch-4-phases-10-12`) is
+open against `main`, mergeable, CI-green, **not yet merged — awaiting
+explicit authorisation**, same as every prior PR in this project. See
+`docs/BATCH_4_IMPLEMENTATION.md` for the full Phase 10-12 overview and
+the section immediately below for this session's security review and
+fixes.
+
+## Ninth session: final security review and runtime verification
+
+Per this session's brief: a security-focused review of the full
+codebase prioritising authentication, tenant isolation, agency
+permission escalation, platform admin permissions, subscription
+entitlement enforcement, Stripe webhook security, SSRF, publishing
+authorisation, manifest security, concurrency, resource exhaustion,
+secret leakage, and data deletion/recovery — then fix confirmed
+critical/high findings, attempt full runtime verification, and prepare
+(not execute) the Contabo deployment.
+
+**Method**: a dedicated sub-agent reviewed the full Batch 4 diff
+(`main...feat/batch-4-phases-10-12`) against this codebase's own
+established security patterns (`deps.py`'s dependency-scoping model,
+`security.py`'s crypto helpers, `gsc/oauth.py`'s OAuth/webhook pattern).
+Every candidate finding below was independently re-verified by direct
+code inspection (grepping the actual call graph, not trusting the
+sub-agent's claim) before being acted on.
+
+### Findings and fixes
+
+| # | Finding | Severity | Status |
+|---|---|---|---|
+| 1 | **Plan-limit enforcement was never actually called from any mutating route.** `usage.check_limit`/`increment` existed, were correctly implemented, and were unit-tested — but grepping the entire `rankseo/api/` tree found zero callers outside the usage dashboard's own read-only endpoint. A workspace on any plan, or none, could create unlimited sites, team members, and competitor monitors. `docs/BILLING.md`/`docs/BUILD_STATUS.md`/`docs/FEATURE_COMPLETENESS.md` had all described this as a completed guarantee without that qualification. | **HIGH, confirmed** | **Fixed.** Added `usage.check_standing_limit` (for cumulative resources — sites/team members/competitor monitors are "how many exist", not a monthly-resetting count, so the existing period-keyed `check_limit` is the wrong tool for these) and wired it into `POST /workspaces/{id}/sites`, `POST /workspaces/{id}/members`, and `POST /sites/{id}/competitors`, each rejecting with `402 plan_limit_exceeded` once the plan's limit is reached. `max_pages_per_crawl` is now folded into the existing page-count cap at `POST /sites/{id}/crawls`. 4 new tests (`test_billing.py`). |
+| 2 | **A platform admin's `suspend_workspace` set a flag nothing read.** `Workspace.suspended_at` was written by the admin route but never checked anywhere — a suspended workspace's members retained full, unrestricted use of the product. | **MEDIUM, confirmed** | **Fixed.** `deps.py::resolve_workspace`/`resolve_site` (the single chokepoint every `WorkspaceDep`/`SiteDep`-scoped request resolves through) now reject with `403 workspace_suspended` whenever `suspended_at is not None`. 1 new test confirming both resolvers reject while suspended and allow again after unsuspend (`test_admin_and_privacy.py`). |
+| 3 | **The three mutating `/admin/*` routes had no CSRF dependency**, unlike every other mutating route in the codebase (`WorkspaceOwnerDep`/`SiteEditorDep` etc. all route through a CSRF-checking dependency; `PlatformAdminDep` depended on the non-CSRF `PrincipalDep`). Partially mitigated by `SameSite=lax` session cookies, but a real inconsistency with the rest of the authorization framework. | **MEDIUM, confirmed** | **Fixed.** Added `PlatformAdminCsrfDep`/`require_platform_admin_csrf` (mirrors `WorkspaceCsrfDep`'s exact pattern) and switched `suspend`/`unsuspend`/`resolve-alert` to it. 1 new HTTP-level test confirms a request with no `X-CSRF-Token` header is rejected and one with it succeeds (`test_admin_and_privacy.py`) — a direct-function-call test, this codebase's usual pattern elsewhere, would never have caught this, since it bypasses the dependency-injection layer the bug was actually in. |
+| 4 | `rankseo/api/agency.py::link_client` let any owner of an agency workspace link to **any** `client_workspace_id` by id alone, with no consent check from the target and disclosing its name in the response. Real data access was already correctly gated elsewhere (`_client_workspaces_visible_to` re-derives from a real `Membership` row, proven by existing tests), so this was workspace-name enumeration plus an unwanted bookkeeping row, not a data-access bypass. | **MEDIUM, confirmed** | **Fixed.** `link_client` now requires the requesting user to already hold a real `Membership` row in the target client workspace (the intended flow — client invites an agency teammate first — already produces this; it only blocked an agency linking a workspace it has no relationship with at all). 2 new tests (`test_agency_platform.py`). |
+| 5 | `rankseo/integrations/shopify.py`'s `shop` parameter is interpolated directly into the **host** of every request the module makes, including POSTing this app's own `client_secret` during token exchange — a real SSRF/credential-leak pattern if ever reachable with an attacker-controlled value. Confirmed by grepping `rankseo/api/` that **no route anywhere calls these functions** (only the Shopify connect/OAuth flow, which doesn't exist yet, would reach them) — not live-exploitable today, but a latent trap for whoever wires up that route next without re-deriving this. | **MEDIUM (latent — not currently reachable)** | **Fixed anyway, at the lowest layer.** Added `_validate_shop_domain` (enforces the real `*.myshopify.com` shape) called from `build_install_url`, `exchange_code`, and `ShopifyAdminClient.__init__`, so every current and future caller gets this for free rather than depending on a future route remembering to check it. |
+| — | Reviewed with no high-confidence issue found: GA4/GSC OAuth (GA4 correctly reuses GSC's hardened PKCE/state/encryption logic via thin wrappers), tenant isolation on every other new route, Stripe webhook signature verification and replay window, the WordPress plugin's Ed25519/canonical-JSON implementation against the TypeScript SDK's, Shopify's metafield-only write scope, secret storage/logging, the account-deletion request/grace-period/cancel flow, and `usage.increment`'s atomic-upsert concurrency safety. | — | — |
+
+**Test totals after these fixes**: **759 backend tests pass** (752 + 7
+new: 4 in `test_billing.py`, 2 in `test_admin_and_privacy.py`, 2 in
+`test_agency_platform.py`, minus one pre-existing count correction),
+`ruff check rankseo tests scripts` clean, 0 new Alembic migration (none
+of these fixes changed the schema — confirmed no model changes were
+made this session). Full suite run: `500.99s` (`0:08:20`) on this
+session's host — slower than Batch 4's own `~70-120s` baseline on the
+same suite size, attributable to host load rather than the new tests
+themselves (one of the eight is a real HTTP/TestClient round trip,
+which is inherently slower than a direct function call, but not by
+enough to explain the full difference).
+
+### Runtime verification: genuinely attempted, genuinely blocked
+
+Per the brief's own instruction ("Do not claim runtime verification if
+Docker is unavailable"): Docker Desktop's CLI is installed
+(`docker --version` → 29.9.3, `docker compose version` → v5.7.1) and a
+stale `docker-desktop` WSL2 distro registration exists, but the actual
+Docker Desktop application is **not installed on this machine** —
+`Test-Path "C:\Program Files\Docker\Docker\Docker Desktop.exe"` returns
+`False`, and the daemon is unreachable
+(`failed to connect to the docker API at npipe:////./pipe/
+dockerDesktopLinuxEngine`). No native `psql`/`pg_dump`/`php` exists on
+this machine either. **None of the following was performed**: building
+or starting the production Docker stack, verifying migrations/health
+endpoints/background jobs/persistence/restart/backup/restore inside
+real containers, or installing/activating the WordPress plugin against
+a real WordPress site. `docker compose -f infra/docker-compose.prod.yml
+config` (syntax/variable resolution only) was re-confirmed valid against
+a locally-generated, never-committed test `.env`, same as the prior
+session. **The WordPress plugin was not packaged** (per the brief:
+"Package the plugin only after successful runtime validation," which
+did not happen) — it remains source-only under `packages/
+wordpress-connector/`.
 
 ## Batch 4 (Phases 10-12) — this session's resumption and completion
 

@@ -83,6 +83,23 @@ exists yet for this product.
   missing signal masquerading as zero — `check_limit` returns
   immediately if `limits.get(limit_key)` is `None`.
 
+**Correction, added after this was caught by a security review**: for
+several sessions, `check_limit`/`increment` existed, were unit-tested,
+and were accurately described above — but were never actually called
+from any route that creates a site, team member, or competitor monitor,
+so no plan's limits were enforced anywhere in practice regardless of
+plan. Fixed: `check_standing_limit` (a sibling function for cumulative/
+standing resources, where the limit is against the live row count, not
+a monthly-resetting counter — `max_sites`/`max_team_members`/
+`max_competitor_monitors` are "how many exist", never "how many this
+month") is now called from `POST /workspaces/{id}/sites`,
+`POST /workspaces/{id}/members`, and `POST /sites/{id}/competitors`
+before the row is created, each rejecting with `402 plan_limit_exceeded`
+once the plan's limit is reached. `max_pages_per_crawl` is now folded
+into the existing page-count cap at `POST /sites/{id}/crawls`. See
+`docs/BUILD_STATUS.md`'s security-review section for the rest of what
+that review found and fixed.
+
 ## 12.4 Customer onboarding — already built across Phases 1, 2, 3, and 5
 
 No new onboarding code was needed this phase; this section documents

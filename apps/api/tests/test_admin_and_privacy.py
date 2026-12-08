@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from rankseo.api import admin, privacy
 from rankseo.deps import Principal, WorkspaceContext, require_platform_admin
-from rankseo.models import AccountDeletionRequest, Site, User, Workspace
+from rankseo.models import AccountDeletionRequest, Membership, Site, User, Workspace
 
 
 def _user(session, *, is_platform_admin: bool) -> User:
@@ -91,6 +91,60 @@ def test_system_health_counts_are_non_negative(session):
     health = admin.system_health(admin_principal, session)
     assert health.total_workspaces >= 0
     assert health.jobs_queued >= 0
+
+
+def test_suspended_workspace_is_actually_blocked_from_use(session):
+    """A platform-admin suspend action must stop real use of the product,
+    not just flip a flag nothing reads - suspend_workspace only sets
+    Workspace.suspended_at; the enforcement is resolve_workspace/
+    resolve_site rejecting any further request for that workspace."""
+    from rankseo.deps import resolve_site, resolve_workspace
+
+    context = _workspace_context(session)
+    admin_user = _user(session, is_platform_admin=True)
+    admin_principal = Principal(user=admin_user, session=None)
+    member = Membership(workspace_id=context.workspace.id, user_id=context.principal.user.id, role="owner")
+    session.add(member)
+    session.flush()
+    site = session.execute(select(Site).where(Site.workspace_id == context.workspace.id)).scalar_one()
+
+    # Before suspension, the member can resolve the workspace and its site.
+    resolve_workspace(session, context.principal, context.workspace.id)
+    resolve_site(session, context.principal, site.id)
+
+    admin.suspend_workspace(context.workspace.id, admin.SuspendRequest(reason="non-payment"), admin_principal, session)
+
+    with pytest.raises(Exception) as workspace_exc:
+        resolve_workspace(session, context.principal, context.workspace.id)
+    assert workspace_exc.value.status_code == 403
+    assert workspace_exc.value.detail["error"]["code"] == "workspace_suspended"
+
+    with pytest.raises(Exception) as site_exc:
+        resolve_site(session, context.principal, site.id)
+    assert site_exc.value.status_code == 403
+    assert site_exc.value.detail["error"]["code"] == "workspace_suspended"
+
+    admin.unsuspend_workspace(context.workspace.id, admin_principal, session)
+    resolve_workspace(session, context.principal, context.workspace.id)
+    resolve_site(session, context.principal, site.id)
+
+
+def test_admin_suspend_route_requires_csrf_header_over_http(owner, workspace_a):
+    """The first registered owner is the bootstrap platform admin
+    (rankseo/api/auth.py). The three mutating /admin routes must enforce
+    CSRF the same way every other mutating route in this codebase does -
+    confirmed here over the real HTTP/dependency-injection layer, since
+    a direct function call (as the rest of this file uses) bypasses that
+    layer entirely and would never catch a missing CSRF dependency."""
+    no_csrf = owner.raw_post(f"/api/v1/admin/workspaces/{workspace_a}/suspend", json={"reason": "test"})
+    assert no_csrf.status_code == 403
+    assert no_csrf.json()["error"]["code"] == "csrf_token_missing"
+
+    with_csrf = owner.post(f"/api/v1/admin/workspaces/{workspace_a}/suspend", json={"reason": "test"})
+    assert with_csrf.status_code == 200
+    assert with_csrf.json() == {"suspended": True}
+
+    owner.post(f"/api/v1/admin/workspaces/{workspace_a}/unsuspend")
 
 
 def test_privacy_export_is_scoped_to_the_requesting_workspace(session):

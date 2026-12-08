@@ -51,6 +51,22 @@ def link_client(payload: LinkClientRequest, context: WorkspaceOwnerDep, db: Sess
     client = db.get(Workspace, payload.client_workspace_id)
     if client is None:
         raise api_error(404, "client_workspace_not_found", "Client workspace not found.")
+    # Require the linking user to already hold a real Membership in the
+    # target workspace - without this, any agency owner could link to
+    # an arbitrary workspace by id with no consent from it, which would
+    # both disclose that workspace's name in the response and register a
+    # bookkeeping relationship it never agreed to. The intended flow is
+    # the client inviting an agency teammate as editor/viewer first; this
+    # just formalises that into the agency's consolidated view, never
+    # grants new access on its own (see _client_workspaces_visible_to).
+    own_membership = db.execute(
+        select(Membership).where(Membership.workspace_id == client.id, Membership.user_id == context.principal.user.id)
+    ).scalar_one_or_none()
+    if own_membership is None:
+        raise api_error(
+            403, "no_membership_in_client_workspace",
+            "You must already be a member of the client workspace before linking it here - ask the client to add you first.",
+        )
     existing = db.execute(
         select(AgencyClientLink).where(AgencyClientLink.agency_workspace_id == context.id, AgencyClientLink.client_workspace_id == client.id)
     ).scalar_one_or_none()

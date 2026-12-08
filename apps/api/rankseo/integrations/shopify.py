@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
@@ -28,6 +29,25 @@ from ..config import get_settings
 
 SHOPIFY_API_VERSION = "2024-01"
 REQUIRED_SCOPES = "read_products,write_products,read_content,write_content"
+
+# Every real Shopify store's Admin API/OAuth host is exactly
+# "<handle>.myshopify.com" - Shopify's own documented domain shape.
+# `shop` reaches this module from a merchant-entered value (today, only
+# via the test fixture; no API route calls these functions yet - see
+# docs/SHOPIFY_INTEGRATION.md). It is interpolated directly into the
+# HOST of every request this module makes, including exchange_code's
+# POST of this app's own client_secret - an unvalidated `shop` would let
+# a caller redirect that secret, and later a real access token, to an
+# arbitrary attacker-controlled host. Validated here, once, at the
+# lowest layer, so every current and future caller gets this for free
+# rather than depending on each call site remembering to check it.
+_SHOP_DOMAIN_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\.myshopify\.com$")
+
+
+def _validate_shop_domain(shop: str) -> str:
+    if not _SHOP_DOMAIN_RE.match(shop.lower()):
+        raise ShopifyError(f"Invalid Shopify shop domain: {shop!r}", code="invalid_shop_domain")
+    return shop
 
 
 class ShopifyError(Exception):
@@ -44,6 +64,7 @@ class ShopifyTokenBundle:
 
 
 def build_install_url(shop: str, *, state: str) -> str:
+    shop = _validate_shop_domain(shop)
     settings = get_settings()
     params = {
         "client_id": settings.shopify_client_id,
@@ -68,6 +89,7 @@ def verify_callback_hmac(query_params: dict[str, str]) -> bool:
 
 
 def exchange_code(shop: str, code: str, *, client: httpx.Client | None = None) -> ShopifyTokenBundle:
+    shop = _validate_shop_domain(shop)
     settings = get_settings()
     owns = client is None
     http = client or httpx.Client(timeout=20.0, trust_env=False)
@@ -95,6 +117,7 @@ class ShopifyAdminClient:
     call that could be pointed at an unapproved field."""
 
     def __init__(self, shop: str, access_token: str, *, client: httpx.Client | None = None) -> None:
+        shop = _validate_shop_domain(shop)
         self._base = f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}"
         self._token = access_token
         self._owns_client = client is None

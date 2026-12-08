@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from sqlalchemy import select
 
+from rankseo.api import agency
 from rankseo.api.agency import _client_workspaces_visible_to
+from rankseo.deps import Principal, WorkspaceContext
 from rankseo.models import (
     WORKSPACE_KIND_AGENCY,
     AgencyClientLink,
@@ -19,6 +22,7 @@ from rankseo.models import (
     User,
     Workspace,
 )
+from rankseo.schemas import LinkClientRequest
 
 
 def _user(session, email: str) -> User:
@@ -109,6 +113,41 @@ def test_agency_client_link_unique_per_pair(session):
 def test_workspace_kind_agency_is_a_valid_value(session):
     workspace = _workspace(session, "Agency Six", kind=WORKSPACE_KIND_AGENCY)
     assert workspace.kind == "agency"
+
+
+def test_link_client_rejects_a_workspace_the_caller_has_no_membership_in(session):
+    """link_client (the actual HTTP route function, not just the derived-
+    visibility helper above) must not let an agency owner link an
+    arbitrary workspace by id alone - that would both disclose the
+    target workspace's name back to the caller and register a bogus
+    relationship the target never agreed to."""
+    agency_user = _user(session, "agent-link1@example.test")
+    agency_ws = _workspace(session, "Agency Link One", kind=WORKSPACE_KIND_AGENCY)
+    client_ws = _workspace(session, "Client Link One")
+    session.add(Membership(workspace_id=agency_ws.id, user_id=agency_user.id, role="owner"))
+    session.flush()
+    # Deliberately no Membership row for agency_user in client_ws.
+    context = WorkspaceContext(workspace=agency_ws, role="owner", principal=Principal(user=agency_user, session=None))
+
+    with pytest.raises(Exception) as exc_info:
+        agency.link_client(LinkClientRequest(client_workspace_id=client_ws.id), context, session)
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail["error"]["code"] == "no_membership_in_client_workspace"
+    assert session.execute(select(AgencyClientLink).where(AgencyClientLink.agency_workspace_id == agency_ws.id)).scalar_one_or_none() is None
+
+
+def test_link_client_succeeds_once_caller_has_real_membership_in_the_client(session):
+    agency_user = _user(session, "agent-link2@example.test")
+    agency_ws = _workspace(session, "Agency Link Two", kind=WORKSPACE_KIND_AGENCY)
+    client_ws = _workspace(session, "Client Link Two")
+    session.add(Membership(workspace_id=agency_ws.id, user_id=agency_user.id, role="owner"))
+    session.add(Membership(workspace_id=client_ws.id, user_id=agency_user.id, role="editor"))
+    session.flush()
+    context = WorkspaceContext(workspace=agency_ws, role="owner", principal=Principal(user=agency_user, session=None))
+
+    result = agency.link_client(LinkClientRequest(client_workspace_id=client_ws.id), context, session)
+    assert result.client_workspace_id == client_ws.id
+    assert result.status == "active"
 
 
 def test_dashboard_aggregates_site_counts_across_linked_clients(session):

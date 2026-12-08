@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from ..audit import record_audit
 from ..db import utcnow
-from ..deps import PlatformAdminDep, SessionDep, api_error
+from ..deps import PlatformAdminCsrfDep, PlatformAdminDep, SessionDep, api_error
 from ..models import JobRun, Plan, PlatformAlert, Site, Subscription, Workspace
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -57,7 +57,7 @@ class SuspendRequest(BaseModel):
 
 
 @router.post("/workspaces/{workspace_id}/suspend")
-def suspend_workspace(workspace_id: str, payload: SuspendRequest, admin: PlatformAdminDep, db: SessionDep) -> dict:
+def suspend_workspace(workspace_id: str, payload: SuspendRequest, admin: PlatformAdminCsrfDep, db: SessionDep) -> dict:
     workspace = db.get(Workspace, workspace_id)
     if workspace is None:
         raise api_error(404, "workspace_not_found", "Workspace not found.")
@@ -70,7 +70,7 @@ def suspend_workspace(workspace_id: str, payload: SuspendRequest, admin: Platfor
 
 
 @router.post("/workspaces/{workspace_id}/unsuspend")
-def unsuspend_workspace(workspace_id: str, admin: PlatformAdminDep, db: SessionDep) -> dict:
+def unsuspend_workspace(workspace_id: str, admin: PlatformAdminCsrfDep, db: SessionDep) -> dict:
     workspace = db.get(Workspace, workspace_id)
     if workspace is None:
         raise api_error(404, "workspace_not_found", "Workspace not found.")
@@ -129,7 +129,7 @@ def list_alerts(_: PlatformAdminDep, db: SessionDep, include_resolved: bool = Fa
 
 
 @router.post("/alerts/{alert_id}/resolve")
-def resolve_alert(alert_id: str, admin: PlatformAdminDep, db: SessionDep) -> dict:
+def resolve_alert(alert_id: str, admin: PlatformAdminCsrfDep, db: SessionDep) -> dict:
     alert = db.get(PlatformAlert, alert_id)
     if alert is None:
         raise api_error(404, "alert_not_found", "Alert not found.")

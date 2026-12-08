@@ -13,23 +13,29 @@ import time
 import uuid
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
+from rankseo.api import competitive, crawls, sites, workspaces
 from rankseo.billing import usage as usage_module
 from rankseo.billing.plans import DEFAULT_PLANS, seed_default_plans
 from rankseo.billing.stripe_client import StripeWebhookSignatureError, verify_webhook_signature
 from rankseo.billing.subscriptions import process_webhook_event
 from rankseo.billing.usage import UsageLimitExceeded
+from rankseo.deps import Principal, SiteContext, WorkspaceContext
 from rankseo.models import (
     POLICY_MONITOR_ONLY,
     BillingWebhookEvent,
+    Membership,
     Plan,
     PublishingPolicy,
     Site,
     Subscription,
     UsageCounter,
+    User,
     Workspace,
 )
+from rankseo.schemas import CreateCompetitorDomainRequest, CreateSiteRequest, InviteMemberRequest
 
 WEBHOOK_SECRET = "whsec_test_secret"
 
@@ -177,3 +183,94 @@ def test_usage_metric_with_no_configured_limit_is_unbounded(session):
     workspace, _site = _seed_workspace_with_site(session)
     # No subscription at all -> DEFAULT_LIMITS, which has no "max_api_requests" key.
     usage_module.check_limit(session, workspace.id, "api_requests", "max_api_requests")  # must not raise
+
+
+# ------------------------------------------------------------------------
+# Entitlement enforcement actually wired into the routes that create
+# standing resources (sites, team members, competitor monitors) and the
+# per-crawl page cap - these exist specifically because check_limit/
+# increment were, until this fix, never called from any mutating route:
+# a workspace on any plan (or none at all) could create unlimited sites,
+# team members, and competitor monitors with zero server-side
+# enforcement, despite docs/BILLING.md and CLAUDE.md's Batch 4 roadmap
+# both requiring plan limits be enforced server-side, not just in the UI.
+
+
+def _owner_user(session) -> User:
+    unique = uuid.uuid4().hex[:8]
+    user = User(email=f"owner-{unique}@example.test", email_normalised=f"owner-{unique}@example.test", password_hash="x")
+    session.add(user)
+    session.flush()
+    return user
+
+
+def _workspace_context_with_plan(session, *, limits: dict) -> tuple[WorkspaceContext, Plan]:
+    unique = uuid.uuid4().hex[:8]
+    workspace = Workspace(name="Entitlement fixture", slug=f"entitlement-{unique}", kind="live")
+    session.add(workspace)
+    session.flush()
+    plan = Plan(code=f"plan-{unique}", name="Plan", limits=limits, features=[])
+    session.add(plan)
+    session.flush()
+    session.add(Subscription(workspace_id=workspace.id, plan_id=plan.id, status="active"))
+    session.flush()
+    user = _owner_user(session)
+    principal = Principal(user=user, session=None)
+    return WorkspaceContext(workspace=workspace, role="owner", principal=principal), plan
+
+
+def test_site_creation_blocked_once_plan_site_limit_reached(session):
+    context, _plan = _workspace_context_with_plan(session, limits={"max_sites": 1})
+    sites.create_site(CreateSiteRequest(name="First", url_prefix="https://first.example.test/", authorisation_confirmed=True), context, session)
+
+    with pytest.raises(HTTPException) as exc_info:
+        sites.create_site(CreateSiteRequest(name="Second", url_prefix="https://second.example.test/", authorisation_confirmed=True), context, session)
+    assert exc_info.value.status_code == 402
+    assert exc_info.value.detail["error"]["code"] == "plan_limit_exceeded"
+
+
+def test_site_creation_allowed_under_plan_site_limit(session):
+    context, _plan = _workspace_context_with_plan(session, limits={"max_sites": 2})
+    sites.create_site(CreateSiteRequest(name="First", url_prefix="https://first.example.test/", authorisation_confirmed=True), context, session)
+    second = sites.create_site(CreateSiteRequest(name="Second", url_prefix="https://second.example.test/", authorisation_confirmed=True), context, session)
+    assert second.name == "Second"
+
+
+def test_member_invite_blocked_once_plan_team_limit_reached(session):
+    # The workspace owner itself counts as the first team member.
+    context, _plan = _workspace_context_with_plan(session, limits={"max_team_members": 1})
+    session.add(Membership(workspace_id=context.id, user_id=context.principal.user.id, role="owner"))
+    session.flush()
+
+    with pytest.raises(HTTPException) as exc_info:
+        workspaces.invite_member(InviteMemberRequest(email="new-member@example.test", role="editor", initial_password="SomeStrongPass!234"), context, session)
+    assert exc_info.value.status_code == 402
+    assert exc_info.value.detail["error"]["code"] == "plan_limit_exceeded"
+
+
+def test_competitor_creation_blocked_when_plan_allows_zero_monitors(session):
+    context, _plan = _workspace_context_with_plan(session, limits={"max_competitor_monitors": 0})
+    unique = uuid.uuid4().hex[:8]
+    site = Site(workspace_id=context.id, name="Site", origin="https://example.com", url_prefix="https://example.com/", property_key=f"https://example.com/{unique}/", is_verified=True, authorisation_confirmed=True)
+    session.add(site)
+    session.flush()
+    site_context = SiteContext(site=site, workspace=context)
+
+    with pytest.raises(HTTPException) as exc_info:
+        competitive.create_competitor(CreateCompetitorDomainRequest(name="Rival", domain="rival.example.test"), site_context, session)
+    assert exc_info.value.status_code == 402
+    assert exc_info.value.detail["error"]["code"] == "plan_limit_exceeded"
+
+
+def test_crawl_enqueue_caps_max_pages_at_the_plan_limit(session):
+    context, _plan = _workspace_context_with_plan(session, limits={"max_pages_per_crawl": 50})
+    unique = uuid.uuid4().hex[:8]
+    site = Site(workspace_id=context.id, name="Site", origin="https://example.com", url_prefix="https://example.com/", property_key=f"https://example.com/{unique}/", is_verified=True, authorisation_confirmed=True)
+    session.add(site)
+    session.flush()
+    site_context = SiteContext(site=site, workspace=context)
+
+    from rankseo.schemas import StartCrawlRequest
+
+    run = crawls.start_crawl(StartCrawlRequest(max_pages=5000), site_context, session)
+    assert run.max_pages == 50

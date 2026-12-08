@@ -1,9 +1,64 @@
 # Production deployment
 
 For a single, modest Ubuntu VPS running RankSEO alongside other
-applications, using Docker and Caddy. This is the operational
-counterpart to `docs/architecture.md`; read that first if you need the
-system design rationale rather than the deployment steps.
+applications — this VPS already hosts **Workspace by Emlen**, **Accom
+by Emlen**, the **Sponsor a Salah CRM**, and the accommodation listing
+website — using Docker and Caddy. This is the operational counterpart
+to `docs/architecture.md`; read that first if you need the system
+design rationale rather than the deployment steps.
+
+**Do not run any command in this document against the real server
+until its own resource assessment (§0) has actually been run there and
+reviewed, and until deployment has been explicitly authorised.** Every
+command below is a prepared, exact command for someone with real SSH
+access to run deliberately — this document does not execute any of
+them itself.
+
+## 0. Server resource assessment (run this on the real VPS first)
+
+Before touching anything, confirm the server actually has headroom for
+RankSEO's roughly 4.5 vCPU-equivalent / 4.5GB memory ceiling (§8) on
+top of whatever Workspace, Accom, Sponsor a Salah, and the listing site
+are already using. This is a read-only reconnaissance step — nothing
+here starts, stops, or changes any existing container or service:
+
+```bash
+# Overall CPU/memory headroom
+nproc --all
+free -h
+uptime                       # load average, for a feel of current pressure
+
+# Disk: RankSEO's own volumes (Postgres data + backups) need real,
+# monitored headroom - a modest VPS running out of disk is the single
+# most common way a database silently corrupts or a backup job fails
+df -h /
+df -h /var/lib/docker        # if Docker's data-root lives in a separate mount
+
+# What Docker itself already knows is running, and what it's using
+# right now - compare against the limits in infra/docker-compose.prod.yml
+# before assuming there's room for four more containers plus Postgres
+docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+docker stats --no-stream
+docker system df             # images/volumes/build-cache disk usage
+
+# Existing Postgres instances (if Workspace/Accom/Sponsor a Salah CRM
+# run their own) - confirms RankSEO's own `db` container won't collide
+# on a host port, and that a second Postgres instance's memory isn't
+# already accounted for in `free -h` above
+docker ps --filter "ancestor=postgres" --format '{{.Names}}: {{.Ports}}'
+
+# Which process/container (if any) already holds 80/443 - confirms the
+# "existing shared Caddy" assumption in §3a before relying on it
+sudo ss -tlnp | grep -E ':80|:443'
+docker ps --filter "publish=80" --filter "publish=443"
+```
+
+Review the actual numbers against RankSEO's documented ceiling (§8)
+before proceeding to §1. If the VPS is already tight on CPU/memory/disk,
+reduce the `deploy.resources.limits` values in
+`infra/docker-compose.prod.yml` accordingly rather than deploying at the
+defaults and hoping — those defaults were sized for "a modest VPS with
+nothing else on it," which this VPS explicitly is not.
 
 ## 1. Repository state
 
@@ -219,6 +274,14 @@ for the one check that actually confirms the database connection is
 alive, not just that a process is running.
 
 ## 8. Coexisting with other applications on the same VPS
+
+This VPS's actual existing tenants, as given: Workspace by Emlen, Accom
+by Emlen, the Sponsor a Salah CRM, and the accommodation listing
+website. This session has no access to inspect any of their real
+configurations, so the points below are the general guarantees
+RankSEO's own stack provides regardless of what those four specifically
+do — confirm there's no unexpected conflict with each individually
+using §0's commands before the first `docker compose up`.
 
 - RankSEO publishes no container on 80/443 at all - see §3a. The
   existing shared Caddy already on this VPS owns those ports for every
