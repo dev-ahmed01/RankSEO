@@ -25,22 +25,42 @@ class RankSEO_Hooks
         // or a theme's own <title> tag directly.
         add_filter('document_title_parts', array($this, 'filter_title_parts'), 20);
 
-        // Meta description: WordPress core has no native filter for this
-        // (it has no built-in meta description at all), so this is
-        // injected via wp_head - but ONLY when no SEO plugin already
-        // injects one, checked at runtime, not just at activation, since
-        // plugins can be toggled without deactivating this one.
-        add_action('wp_head', array($this, 'maybe_render_meta_description'), 1);
-
-        // Yoast SEO's own title filter, if present - lets RankSEO's value
-        // win without requiring the site owner to disable Yoast's title
-        // feature entirely (they may still want Yoast's other features).
+        // Yoast SEO's own title/description filters, if present - lets
+        // RankSEO's value win without requiring the site owner to
+        // disable Yoast's title feature entirely.
         add_filter('wpseo_title', array($this, 'filter_yoast_title'), 20);
         add_filter('wpseo_metadesc', array($this, 'filter_yoast_description'), 20);
 
-        // Rank Math's equivalent filters.
+        // Rank Math's equivalent filters. Confirmed genuinely correct
+        // by name (do_filter() in Rank Math's own Hooker trait prefixes
+        // "rank_math/" onto the string passed to get_description(),
+        // which is exactly this) - but also confirmed, by actually
+        // activating a real Rank Math install, that Rank Math's own
+        // rank_math/head action (and therefore this filter) simply
+        // never fires at all until its setup wizard has been completed,
+        // which this plugin cannot assume every site has done. These
+        // two filters still apply when Rank Math DOES render something;
+        // the output-buffer fallback below is what covers every case
+        // where it does not, instead of the previous defined(
+        // 'RANK_MATH_VERSION') check, which silently produced a page
+        // with no meta description tag at all whenever Rank Math never
+        // actually output one.
         add_filter('rank_math/frontend/title', array($this, 'filter_rankmath_title'), 20);
         add_filter('rank_math/frontend/description', array($this, 'filter_rankmath_description'), 20);
+
+        // Meta description: WordPress core has no native filter for this.
+        // Rather than guessing whether Yoast/Rank Math will render their
+        // own tag from a defined()-constant check alone (confirmed wrong
+        // for Rank Math specifically - its own frontend head pipeline
+        // does not fire until its setup wizard is completed, in which
+        // case neither of the filters above ever runs and no tag is
+        // produced at all), this buffers the entire wp_head output and
+        // only injects RankSEO's own tag if nothing upstream - any SEO
+        // plugin, this plugin's own filters above, a theme, or anything
+        // else - already produced one. Correct in every case by
+        // construction, not by assumption.
+        add_action('wp_head', array($this, 'start_meta_description_buffer'), 0);
+        add_action('wp_head', array($this, 'end_meta_description_buffer'), 999);
     }
 
     private function current_url()
@@ -115,24 +135,27 @@ class RankSEO_Hooks
         return $this->filter_yoast_description($description);
     }
 
-    /** Only fires if neither Yoast nor Rank Math already rendered a meta
-     * description tag this request - avoids a duplicate <meta
-     * name="description"> tag, which CLAUDE.md's brief explicitly
-     * requires avoiding. Detected at runtime via each plugin's own
-     * "is active" check, not assumed from the plugin list alone. */
-    public function maybe_render_meta_description()
+    public function start_meta_description_buffer()
     {
-        if ($this->seo_plugin_handles_meta_description()) {
-            return;
-        }
-        $entry = $this->overridden_entry();
-        if ($entry && !empty($entry['description'])) {
-            printf('<meta name="description" content="%s" />' . "\n", esc_attr($entry['description']));
-        }
+        ob_start();
     }
 
-    private function seo_plugin_handles_meta_description()
+    /** Injects RankSEO's own <meta name="description"> only if nothing
+     * else already in this request's wp_head output did - checked by
+     * actually inspecting the buffered HTML, never by assuming a given
+     * SEO plugin will have rendered one just because it is active. */
+    public function end_meta_description_buffer()
     {
-        return (defined('WPSEO_VERSION') || defined('RANK_MATH_VERSION'));
+        $buffered = ob_get_clean();
+        if ($buffered === false) {
+            $buffered = '';
+        }
+        if (stripos($buffered, 'name="description"') === false && stripos($buffered, "name='description'") === false) {
+            $entry = $this->overridden_entry();
+            if ($entry && !empty($entry['description'])) {
+                $buffered .= sprintf('<meta name="description" content="%s" />' . "\n", esc_attr($entry['description']));
+            }
+        }
+        echo $buffered;
     }
 }

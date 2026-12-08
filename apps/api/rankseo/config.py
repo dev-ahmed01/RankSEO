@@ -137,6 +137,27 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
+    def _always_trust_the_internal_api_hostname(self) -> Settings:
+        """"api" is the fixed, literal Docker Compose service name every
+        one of this project's own compose files uses for the backend -
+        web's same-origin proxy always calls http://api:8000/..., so
+        Starlette's TrustedHostMiddleware always sees Host: api for that
+        internal call, never the public domain. Confirmed by actually
+        running the real production compose config end to end: every
+        dashboard page load failed with "Invalid host header" until
+        "api" was added to RANKSEO_TRUSTED_HOSTS. api itself is never
+        directly internet-facing in any compose file here (no host port
+        published), so trusting this one fixed, internal-network-only
+        name does not widen what an external request can spoof - it
+        just stops a single easy-to-miss operator step from silently
+        breaking the entire frontend. A no-op when "*" is already
+        allowed.
+        """
+        if self.trusted_hosts and "*" not in self.trusted_hosts and "api" not in self.trusted_hosts:
+            self.trusted_hosts = [*self.trusted_hosts, "api"]
+        return self
+
+    @model_validator(mode="after")
     def _fail_closed_in_production(self) -> Settings:
         if self.env != "production":
             return self

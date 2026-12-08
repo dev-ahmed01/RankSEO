@@ -24,14 +24,31 @@ the first time, against a real disposable WordPress+PHP+MySQL stack,
 finding and fixing two real URL-matching bugs — see
 `docs/WORDPRESS_CONNECTOR.md`.
 
+**An eleventh session closed every one of those remaining runtime gaps
+except live third-party credentials**: the real production Compose file
+was built and run in isolation end to end (finding and permanently
+fixing the internal web→api `TrustedHostMiddleware` host-header gap at
+the code level, not just in docs), the full connector publish/rollback/
+replay-protection cycle was run against a real demo page end to end, and
+Yoast SEO and Rank Math were each installed fresh and tested
+independently against a real WordPress instance — finding and fixing a
+genuine Rank Math compatibility bug along the way (its own frontend head
+pipeline never fires until its setup wizard is completed, so RankSEO's
+old `defined('RANK_MATH_VERSION')`-based fallback-suppression logic
+silently produced zero meta description tags; replaced with an
+output-buffered fallback that checks what was *actually* rendered,
+regardless of which SEO plugin is active or how far its setup has
+progressed). See `docs/BUILD_STATUS.md`'s eleventh session for the full
+detail, measured idle-vs-active resource figures, and PR #5's merge
+status. **See this session's final chat report for the exact
+branch/commit SHAs** rather than this file, to avoid staleness.
+
 What remains, honestly: live Google OAuth (GSC and GA4), a real Stripe
 test-mode account, and a real Shopify Partner/development store — none
-of these have live credentials in any session's environment so far,
-and none were tested. A real WordPress site with Yoast or Rank Math
-installed, a pretty-permalinks WordPress site, and a live connector
-rollback rehearsal remain open too (the plain-permalinks case and
-everything server-side is now genuinely proven — see
-`docs/WORDPRESS_CONNECTOR.md`'s own "still open" list).
+of these have live credentials in any session's environment so far, and
+none were tested. The WordPress plugin's PHP has still never run outside
+this project's own temporary Docker test containers (no persistent PHP
+environment exists in any session's environment).
 `docs/FEATURE_COMPLETENESS.md` is the full register across every phase.
 
 Read `docs/BUILD_STATUS.md` first — it has the verified test results and

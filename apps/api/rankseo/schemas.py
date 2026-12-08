@@ -679,7 +679,13 @@ class HealthOut(BaseModel):
 # ============================================================================
 # Batch 2 — Phase 4: adaptive SEO metadata engine
 # ============================================================================
-class PageProfileOut(BaseModel):
+class PageProfileOut(ApiModel):
+    # Was a plain BaseModel - model_validate(orm_object) always raised
+    # (Pydantic v2 requires from_attributes=True to read attributes off
+    # a non-dict/non-model instance). Confirmed by actually calling
+    # GET /sites/{id}/optimisation/recommendations/{id} for the first
+    # time - no existing test calls this specific route, so this had
+    # never been exercised.
     page_id: str
     site_id: str
     canonical_url: str | None
@@ -1475,7 +1481,12 @@ class AgencyDashboardOut(BaseModel):
     clients: list[AgencyClientSummaryOut]
 
 
-class PlanOut(BaseModel):
+class PlanOut(ApiModel):
+    # Was a plain BaseModel - billing.py's list_plans calls
+    # PlanOut.model_validate(plan) on a real Plan ORM row, which always
+    # raised without from_attributes=True. Confirmed by actually calling
+    # GET /billing/plans - the one real route the public /welcome
+    # marketing page itself depends on for its Plans section.
     id: str
     code: str
     name: str

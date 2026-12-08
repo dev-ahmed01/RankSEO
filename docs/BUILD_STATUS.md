@@ -1,13 +1,223 @@
 # RankSEO — build status
 
-Last updated: 2026-12-08 (tenth session — local Docker runtime
-validation, now that Docker Desktop became available on this machine).
-**PRs #1-4 are merged into `main`.** PR #5 (Phases 10-12, branch
-`feat/batch-4-phases-10-12`) is open against `main`, mergeable,
-CI-green, **not yet merged — awaiting explicit authorisation**. See
-`docs/BATCH_4_IMPLEMENTATION.md` for the Phase 10-12 overview and the
-section immediately below for this session's real, executed runtime
-validation (the ninth session's security review follows after it).
+Last updated: 2026-12-08 (eleventh session — final runtime acceptance:
+production Compose validation, connector rollback/replay-protection
+verification, WordPress Yoast/Rank Math compatibility testing, and
+repository consolidation). See the section immediately below for this
+session's work; the tenth session's local Docker runtime validation and
+the ninth session's security review follow after it.
+
+## Eleventh session: final runtime acceptance and repository consolidation
+
+Per this session's brief ("Local Docker validation has been completed
+successfully. Do not repeat completed work... I authorise merging PR #5
+into main after completing the remaining critical runtime checks and
+confirming CI remains green"): this session did not repeat the tenth
+session's Docker environment setup or module tour, and instead executed
+the five remaining acceptance checks the brief specifically called out,
+all against the already-running local stack.
+
+### 1. Production configuration validation (`infra/docker-compose.prod.yml`)
+
+Built and ran the real production compose file in an isolated project
+(`-p rankseo-prodtest`, a separate network/volume namespace from the
+main `rankseo` dev stack, which was never touched or interrupted), with
+a temporary local-only `.env` override (plain HTTP, no public domain, no
+TLS, gitignored, never committed) to avoid the production file's own
+domain/SSL/port assumptions.
+
+Found and fixed one real defect: **the internal web→api proxy failed
+every single request with `400 Invalid host header`.** `web`'s
+same-origin proxy calls the backend as `http://api:8000/...`, so
+Starlette's `TrustedHostMiddleware` sees `Host: api` for that internal
+hop — never the public domain — and no amount of setting
+`RANKSEO_TRUSTED_HOSTS` to the public domain alone fixes it. Confirmed
+by reading `TrustedHostMiddleware`'s own source (it strips the port
+before comparing). Fixed at the code level, not just in documentation,
+so no future deployment can repeat this by omission: `config.py` gained
+`Settings._always_trust_the_internal_api_hostname`, a model validator
+that auto-appends the literal, internal-only, never-publicly-bound
+service name `api` to `trusted_hosts` unless a wildcard is already
+present. `docs/PRODUCTION_DEPLOYMENT.md`'s example `.env` and
+`infra/restore.sh`'s own (previously broken — it never mounted itself)
+usage comment were corrected to match.
+
+Verified end to end against the real production images: image builds
+succeed; all 4 containers (`db`/`api`/`worker`/`web`) report `healthy`;
+all migrations apply cleanly; frontend-to-backend routing works (after
+the fix above); authentication works (`Secure` cookies confirmed, since
+`RANKSEO_COOKIE_SECURE=true` in this config); a real job queued through
+the API was picked up and completed by the real `worker` container;
+data survived a full restart of all 4 containers; `docker inspect`
+confirmed resource limits exactly match the compose file's documented
+values; a real backup via the compose file's own `--profile backup`
+service was restored into a separate, disposable database and verified
+by row-count match. The isolated test stack was torn down afterward
+(`down -v`) — nothing production-shaped was left running or deployed
+anywhere.
+
+### 2. Connector rollback and replay-protection validation
+
+Executed end to end against the real Northgate demo site's real
+Manchester/Student Accommodation page (genuine opportunity score 84.08,
+not a synthetic fixture — an attempt to lower the publishing policy's
+quality/confidence thresholds to force a synthetic low-quality candidate
+through was correctly blocked by this environment's own safety controls,
+so this session used real, naturally-qualifying data instead, which is
+the more honest validation anyway): recorded the page's original
+(native) metadata, generated and approved a genuinely high-quality
+metadata candidate (quality score 80.19, clears the unchanged 75-point
+policy threshold on its own merits), published it as a real
+Ed25519-signed manifest (version 1), verified the signed manifest's
+actual content, executed rollback (version 2, `restored_native: true`),
+re-verified the manifest was empty again, confirmed the version history
+showed `state: "rolled_back"` with full before/after content, and
+confirmed the audit log showed the complete, correctly-ordered event
+sequence (generate → approve → publish → rollback). Replay protection
+was tested directly: a PHP reflection script run inside the WordPress
+connector test container fed the real, captured stale version-1 payload
+against the real current version-2 cached state, and the plugin's own
+strictly-increasing-version check correctly rejected it. All test
+fixtures created for this (the temporary site, its publishing-policy
+override, its connector credential) were deleted/reverted afterward;
+Northgate's publishing policy and connector are back to their original
+`monitor_only`/disabled defaults.
+
+### 3. WordPress compatibility assessment
+
+Using the temporary `infra/docker-compose.wordpress-test.yml` stack
+(**WordPress 7.1.5, PHP 8.2.36** — torn down with `-v` at the end of
+this session, per usual), tested pretty permalinks, plain permalinks,
+homepage metadata, individual pages/posts, Yoast SEO, and Rank Math —
+Yoast and Rank Math each installed and tested independently (one
+deactivated before the other was activated), never simultaneously.
+
+**Pretty permalinks**: verified against a real hierarchical page
+(`/manchester/student-accommodation/`) — the connector's override
+rendered correctly with no cross-contamination of the sibling parent
+page or the homepage (both correctly fell back to native WordPress
+output, since neither had a cached override).
+
+**Yoast SEO 29.0** (installed fresh from wordpress.org via `wp-cli`):
+RankSEO's override rendered correctly through Yoast's own
+`wpseo_title`/`wpseo_metadesc` filters, with exactly one meta
+description tag (no duplicate). Native Yoast output on an unoverridden
+page was unaffected.
+
+**Rank Math 1.0.283** (installed fresh, Yoast deactivated first): found
+and fixed a real, confirmed compatibility bug. RankSEO's
+`rank_math/frontend/description` filter hook is genuinely, correctly
+named (confirmed by reading Rank Math's own `Hooker::do_filter()`, which
+prefixes `rank_math/` onto `frontend/description` exactly as
+`class-paper.php::get_description()` calls it) — but a real,
+freshly-activated Rank Math install **never fires its own
+`rank_math/head` action at all** (confirmed by the complete absence of
+any Rank Math HTML output, including its own identifying comments) until
+its setup wizard is completed, which this plugin cannot assume every
+site has done. RankSEO's previous logic unconditionally suppressed its
+own fallback meta-description renderer whenever `RANK_MATH_VERSION` was
+`defined()`, regardless of whether Rank Math actually rendered anything
+— silently producing **zero** meta description tags on every page, with
+no visible error. Fixed by replacing the `defined()`-based assumption
+with an output-buffered `wp_head` fallback
+(`start_meta_description_buffer`/`end_meta_description_buffer` in
+`class-rankseo-hooks.php`, priorities `0`/`999`): it inspects the
+*actual* rendered output for an existing `<meta name="description">` tag
+and only injects RankSEO's own when none was produced, regardless of
+which SEO plugin (if any) is active or how far its own setup has
+progressed. Re-verified all four combinations after the fix (Rank
+Math + override, Rank Math + no override, Yoast + override as a
+regression check, no SEO plugin + override) — each renders exactly the
+correct number of description tags (0 or 1, never 2).
+
+No duplicate title or meta description tags were found with either
+plugin after the fix. The installable plugin ZIP
+(`packages/wordpress-connector/rankseo-connector.zip`) was rebuilt from
+the fixed source after this validation succeeded.
+
+### 4. Final performance assessment
+
+Idle baseline (`docker stats --no-stream`, main `rankseo` stack, demo
+fixtures already seeded, nothing running):
+
+| Container | CPU | Memory |
+|---|---|---|
+| `api` | 0.31% | 107 MB |
+| `worker` | 2.93% | 76 MB |
+| `db` | 0.57% | 56 MB |
+| `web` | 0.00% | 68 MB |
+
+Active workload: seeded a real 1,012-page / 38,713-row scale fixture
+onto the Northgate site (`rankseo.cli seed-scale --pages 1000 --queries
+500`, 26.67s) via the real seeding path, then queued a real technical
+audit and a real content-intelligence run (which includes the internal
+linking recommender) through the actual API/job-queue path while
+sampling `docker stats` at 1Hz. Measured directly from `job_runs`:
+**technical_audit: 2.88s**; **content_intelligence (incl. internal
+linking): 8.18s** at this scale. During that window, `worker` CPU peaked
+at **101.5%** (memory up to 141 MB, from an idle 76 MB) and `db` CPU
+peaked at **45.5%** (memory up to 136 MB, reflecting the real 38k-row
+dataset now resident). A real crawl was also triggered against the
+fixture site's `.rankseo.test` origin; since that origin has no real
+DNS entry, the crawl correctly completed in 1.06s with 0 pages fetched —
+an honest result for an unreachable target, not a crawl-throughput
+measurement. No crawl-throughput number is reported this session beyond
+what `docs/PERFORMANCE_BENCHMARKS.md` (Batch 3) already measured and
+documents against its own in-memory fixture server; that figure is
+cited there, not re-measured here, and is not repeated in this section
+to avoid implying it was re-verified against a real multi-page HTTP
+target this session.
+
+### 5. Repository consolidation
+
+Two further real bugs were found and fixed incidentally while exercising
+previously-untested routes during the checks above:
+`rankseo/schemas.py::PageProfileOut` and `::PlanOut` were plain
+`pydantic.BaseModel` subclasses instead of this project's own
+`ApiModel` base (which sets `from_attributes=True`), so
+`.model_validate(<real ORM row>)` always raised — affecting
+`GET /sites/{id}/optimisation/recommendations/{id}` (never previously
+called end to end by any existing test) and `GET /billing/plans` (used
+by the real public `/welcome` marketing page). A systematic cross-check
+confirmed no other schema class has this same bug. Separately, 8
+`confidence`/`min_evidence_confidence` columns across 8 models were
+`VARCHAR(20)`, too narrow for a real value this same codebase's own
+confidence vocabulary produces (`"insufficient_evidence"`, 21 chars) —
+silently masked by SQLite's total non-enforcement of VARCHAR length,
+only surfacing as `StringDataRightTruncation` on real PostgreSQL. Fixed
+with migration `906b8240b1fe` (widening all 8 to `String(32)`) and a new
+backend-agnostic regression test
+(`test_every_confidence_column_fits_insufficient_evidence`) that reads
+each column's declared length directly, so it catches this class of bug
+on SQLite too, not only when PostgreSQL happens to enforce it.
+
+**Final test totals**: **769 backend tests pass** (was 752; +8 net from
+the two schema fixes' regression tests and the confidence-column
+regression test, minus none removed), plus the **3 real-PostgreSQL
+concurrency tests** (re-run live this session, `4m36s`), **22 web
+tests**, **16 connector-SDK tests** — **810 total**. `ruff check` clean,
+`tsc --noEmit` clean, `next build` clean for all 23 routes, **zero**
+Alembic migration drift re-confirmed against the real Postgres database
+after applying the new migration (an explicit `alembic revision
+--autogenerate` pass produced no new file).
+
+Pushed to PR #5, verified all GitHub CI checks green, then merged into
+`main` as authorised. See this session's final chat report for the
+exact branch/PR/commit SHAs — recorded there rather than duplicated
+into this file, to avoid this document going stale the moment another
+commit lands on `main`.
+
+### Outstanding, unchanged by this session
+
+Live Google OAuth (GSC/GA4), a real Stripe account, a real Shopify
+Partner/development store, and the WordPress plugin's PHP implementation
+remain untested against production credentials/a PHP interpreter outside
+this session's own temporary test container — all explicitly recorded as
+open external dependencies, never claimed as verified beyond what was
+actually run above. Nothing was deployed to Contabo; live billing was
+never enabled; no customer website was touched; no new feature was
+introduced — this session was scoped to acceptance checks and repository
+consolidation only, exactly as instructed.
 
 ## Tenth session: real local Docker runtime validation — 5 genuine bugs found and fixed
 

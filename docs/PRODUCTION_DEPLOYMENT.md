@@ -29,12 +29,27 @@ silently pointing at the wrong host in every container because
 `compose.yaml`'s `web` service now passes `build.args:
 RANKSEO_API_ORIGIN` for exactly this reason — this production file's
 own `web` service already does too. See `docs/BUILD_STATUS.md`'s tenth
-session for the full list and exactly how each was found. **This
-production compose file's own container builds have not themselves
-been run this session** (only the simpler dev-shaped `compose.yaml`
-was) — the fixes are in the shared Dockerfiles both files build from,
-so they apply here too, but re-run this file's own build before trusting
-it blindly on the real VPS.
+session for the full list and exactly how each was found.
+
+**Update, eleventh session**: this production compose file's own
+container builds *were* actually run this session, end to end, in an
+isolated local project (`-p rankseo-prodtest`, a temporary local-only
+`.env` override to avoid the real domain/SSL/port requirements — never
+run against the real VPS). Found and fixed one further real defect:
+the internal `web`→`api` proxy call's `Host` header is always `api`
+(the literal Docker Compose service name, port stripped by Starlette's
+`TrustedHostMiddleware`), never the public domain, so
+`RANKSEO_TRUSTED_HOSTS` set to the public domain alone breaks every
+dashboard page load with `400 Invalid host header`. Fixed at the code
+level (`Settings._always_trust_the_internal_api_hostname` in
+`apps/api/rankseo/config.py` auto-appends `api` unless a wildcard is
+already present), so this is no longer operator-dependent — the
+`RANKSEO_TRUSTED_HOSTS` example below works either way. All 4
+containers reported healthy; migrations, authentication (`Secure`
+cookies), worker job execution, persistence across a full restart,
+documented resource limits, and backup/restore (via this file's own
+`--profile backup` service) were all verified against the real images.
+See `docs/BUILD_STATUS.md`'s eleventh session for the complete list.
 
 ## 0. Server resource assessment (run this on the real VPS first)
 
@@ -151,7 +166,17 @@ POSTGRES_PASSWORD=<the-same-strong-generated-password>
 PGPASSWORD=<the-same-strong-generated-password>   # pg_dump/pg_restore/psql read this name, not POSTGRES_PASSWORD
 RANKSEO_COOKIE_SECURE=true
 RANKSEO_ALLOWED_ORIGINS=https://rankseo.example.com
-RANKSEO_TRUSTED_HOSTS=rankseo.example.com
+# "api" is NOT optional or a typo - confirmed by actually running this
+# production configuration end to end. web's same-origin proxy makes
+# its request to the api container as http://api:8000/..., so the
+# Host header Starlette's TrustedHostMiddleware sees for every
+# internal web->api call is "api" (the literal Docker Compose service
+# name, port stripped by the middleware before comparison) - never the
+# public domain. Without "api" here, every single dashboard page load
+# fails with "Invalid host header" in a real deployment, since the
+# public domain alone only covers the external Caddy->web hop, not the
+# internal web->api one.
+RANKSEO_TRUSTED_HOSTS=rankseo.example.com,api
 ```
 
 Generate the other required secrets exactly as `.env.example` instructs

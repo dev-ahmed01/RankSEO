@@ -38,10 +38,10 @@ reasoned about explicitly, not silently skipped.
 | Agency accounts (reuses Phase 1's membership model — no parallel tenancy), WordPress connector adapter (reuses Phase 5's manifest protocol), Shopify integration (documented push exception — see `docs/SHOPIFY_INTEGRATION.md`) | 11 | |
 | Billing/subscriptions (plans as data, not code), Stripe webhook handling with idempotent processing, server-side usage metering, platform admin surface, privacy export/deletion-request | 12 | |
 
-**752 backend tests, 3 PostgreSQL concurrency tests (unchanged since
-Batch 2.1, not re-run live this session), 16 connector-SDK tests, 22
-web tests all pass** as of this session (Batch 4). See
-`docs/BUILD_STATUS.md` for the exact command output.
+**769 backend tests, 3 PostgreSQL concurrency tests (re-run live this
+session), 16 connector-SDK tests, 22 web tests all pass — 810 total**
+as of the eleventh session's final runtime acceptance pass. See
+`docs/BUILD_STATUS.md`'s eleventh session for the exact command output.
 
 ## Partially implemented (real, working, with a specific known gap)
 
@@ -89,28 +89,39 @@ web tests all pass** as of this session (Batch 4). See
 - **A real Shopify Partner account and development store** — the Admin
   API integration is contract-tested against a mocked transport only.
   See `docs/SHOPIFY_INTEGRATION.md`.
-- ~~A real WordPress installation~~ — **done**: a genuine, disposable
-  WordPress + PHP 8.2 + MySQL Docker environment was built and the
-  connector plugin was runtime-tested against it for real (activation,
-  real signed-manifest fetch/verify against the real Python backend,
-  metadata application, native fallback, offline behaviour, credential
-  revocation) — two real URL-matching bugs were found and fixed. Still
-  open: a real Yoast SEO / Rank Math installation specifically, a
-  pretty-permalinks site, and a live rollback rehearsal. See
-  `docs/WORDPRESS_CONNECTOR.md`.
-- ~~A running Docker daemon and a live PostgreSQL instance~~ — **done**:
-  the dev-shaped `compose.yaml` stack (same Dockerfiles
-  `infra/docker-compose.prod.yml` builds) was actually built, started,
-  and found genuinely broken on first real attempt — 3 real Docker/
-  runtime bugs fixed (see `docs/BUILD_STATUS.md`'s tenth session). All
-  11 migrations replayed against real Postgres with zero drift, the 3
-  real-PostgreSQL concurrency tests passed for real, and
-  `infra/backup.sh`/`infra/restore.sh` were both actually run — a real
-  backup, restored into a separate disposable database, and verified
-  byte-for-byte identical to the source. `infra/docker-compose.prod.yml`
-  itself (the Caddy-less VPS-shaped file, as opposed to the dev-shaped
-  `compose.yaml` actually used this session) still has not itself been
-  built and started — only config-validated.
+- ~~A real WordPress installation~~ — **done, including Yoast/Rank
+  Math/pretty permalinks/rollback**: a genuine, disposable WordPress +
+  PHP 8.2 + MySQL Docker environment was built and the connector plugin
+  was runtime-tested against it for real — activation, real
+  signed-manifest fetch/verify against the real Python backend, metadata
+  application, native fallback, offline behaviour, credential
+  revocation, pretty permalinks on a hierarchical page, and Yoast SEO
+  29.0 and Rank Math 1.0.283 each installed fresh and tested
+  independently. Three real bugs were found and fixed across sessions:
+  two URL-matching bugs (tenth session) and, this session, a genuine
+  Rank Math compatibility gap (its own frontend head pipeline never
+  fires until its setup wizard is completed, which silently produced
+  zero meta description tags under the plugin's old
+  `defined('RANK_MATH_VERSION')`-based logic; fixed with an
+  output-buffered fallback that checks actual rendered output instead).
+  A full connector publish/rollback/replay-protection cycle was also run
+  against a real demo page end to end this session. See
+  `docs/WORDPRESS_CONNECTOR.md` and `docs/BUILD_STATUS.md`'s eleventh
+  session.
+- ~~A running Docker daemon and a live PostgreSQL instance~~ /
+  ~~`infra/docker-compose.prod.yml` itself~~ — **done**: the dev-shaped
+  `compose.yaml` stack was built and runtime-validated in the tenth
+  session (3 real Docker/runtime bugs fixed — see `docs/BUILD_STATUS.md`
+  tenth session), and this session separately built and ran the actual
+  production-shaped `infra/docker-compose.prod.yml` in an isolated
+  project, finding and permanently fixing a real internal web→api
+  `TrustedHostMiddleware` host-header gap. All 11 migrations replayed
+  against real Postgres with zero drift (re-confirmed again this
+  session after a new migration), the 3 real-PostgreSQL concurrency
+  tests passed for real, and `infra/backup.sh`/`infra/restore.sh` were
+  both actually run against each compose file in their respective
+  sessions — a real backup, restored into a separate disposable
+  database, and verified matching the source.
 
 ## Production risks worth knowing before going live
 

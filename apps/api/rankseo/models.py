@@ -837,7 +837,12 @@ class Opportunity(Base, TimestampMixin):
     score_display: Mapped[int | None] = mapped_column(Integer)
     score_components: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     is_provisional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # 32, not 20: "insufficient_evidence" (21 chars) is a real value this
+    # same confidence vocabulary uses elsewhere (ExperimentEvaluation,
+    # LearningRecord) - confirmed by actually inserting it on real
+    # PostgreSQL and getting StringDataRightTruncation, which SQLite
+    # never enforces at all, masking this for every SQLite-based test.
+    confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     coverage: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -1061,7 +1066,12 @@ class MetadataCandidate(Base, TimestampMixin):
     score: Mapped[float | None] = mapped_column(Float)
     score_display: Mapped[int | None] = mapped_column(Integer)
     score_components: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # 32, not 20: "insufficient_evidence" (21 chars) is a real value this
+    # same confidence vocabulary uses elsewhere (ExperimentEvaluation,
+    # LearningRecord) - confirmed by actually inserting it on real
+    # PostgreSQL and getting StringDataRightTruncation, which SQLite
+    # never enforces at all, masking this for every SQLite-based test.
+    confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     hard_failures: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     warnings: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default=CANDIDATE_GENERATED, nullable=False)
@@ -1303,7 +1313,7 @@ class PublishingPolicy(Base, TimestampMixin):
     site_id: Mapped[str] = mapped_column(String(32), nullable=False)
     mode: Mapped[str] = mapped_column(String(30), default=POLICY_MONITOR_ONLY, nullable=False)
     min_quality_score: Mapped[float] = mapped_column(Float, default=75.0, nullable=False)
-    min_evidence_confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    min_evidence_confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     approved_url_patterns: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     excluded_url_patterns: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     protected_path_patterns: Mapped[list[str]] = mapped_column(
@@ -1602,7 +1612,7 @@ class ExperimentEvaluation(Base):
     decision: Mapped[str] = mapped_column(String(30), nullable=False)
     effect_size: Mapped[float | None] = mapped_column(Float)
     z_score: Mapped[float | None] = mapped_column(Float)
-    confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)
+    confidence: Mapped[str] = mapped_column(String(32), default="insufficient_evidence", nullable=False)
     contamination_flags: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     rule_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
@@ -1638,7 +1648,7 @@ class LearningRecord(Base, TimestampMixin):
     no_effect_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     compromised_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     preference_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="insufficient_evidence", nullable=False)
+    confidence: Mapped[str] = mapped_column(String(32), default="insufficient_evidence", nullable=False)
 
 
 # ===================================================================
@@ -1736,7 +1746,7 @@ class TechnicalIssue(Base, TimestampMixin):
     rule_version: Mapped[str] = mapped_column(String(40), nullable=False)
     category: Mapped[str] = mapped_column(String(40), nullable=False)
     severity: Mapped[str] = mapped_column(String(20), nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="high", nullable=False)
+    confidence: Mapped[str] = mapped_column(String(32), default="high", nullable=False)
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     page_id: Mapped[str | None] = mapped_column(String(32))
     page_url: Mapped[str | None] = mapped_column(String(2048))
@@ -1822,7 +1832,12 @@ class ContentGapBrief(Base, TimestampMixin):
     relevant_business_facts: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     suggested_internal_link_page_ids: Mapped[list[str]] = mapped_column(default=list, nullable=False)
     priority: Mapped[float] = mapped_column(Float, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # 32, not 20: "insufficient_evidence" (21 chars) is a real value this
+    # same confidence vocabulary uses elsewhere (ExperimentEvaluation,
+    # LearningRecord) - confirmed by actually inserting it on real
+    # PostgreSQL and getting StringDataRightTruncation, which SQLite
+    # never enforces at all, masking this for every SQLite-based test.
+    confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     evidence: Mapped[dict[str, Any]] = mapped_column(default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="new", nullable=False)
     status_note: Mapped[str | None] = mapped_column(Text)
@@ -1856,7 +1871,12 @@ class InternalLinkRecommendation(Base, TimestampMixin):
     topic_similarity: Mapped[float] = mapped_column(Float, nullable=False)
     business_relevance: Mapped[float] = mapped_column(Float, nullable=False)
     estimated_benefit: Mapped[float] = mapped_column(Float, nullable=False)
-    confidence: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    # 32, not 20: "insufficient_evidence" (21 chars) is a real value this
+    # same confidence vocabulary uses elsewhere (ExperimentEvaluation,
+    # LearningRecord) - confirmed by actually inserting it on real
+    # PostgreSQL and getting StringDataRightTruncation, which SQLite
+    # never enforces at all, masking this for every SQLite-based test.
+    confidence: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
     existing_link_status: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="new", nullable=False)
     status_note: Mapped[str | None] = mapped_column(Text)

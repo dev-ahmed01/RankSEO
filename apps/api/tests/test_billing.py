@@ -61,6 +61,21 @@ def _seed_workspace_with_site(session) -> tuple[Workspace, Site]:
     return workspace, site
 
 
+def test_billing_plans_route_serialises_real_plan_rows(session):
+    """GET /billing/plans through the actual route function, not just
+    seed_default_plans() directly - PlanOut was a plain BaseModel (no
+    from_attributes=True), so list_plans's PlanOut.model_validate(plan)
+    on a real ORM row always raised. Confirmed by actually calling this
+    route, the one the public /welcome marketing page itself depends on
+    for its Plans section - no existing test called it before."""
+    from rankseo.api.billing import list_plans
+
+    seed_default_plans(session)
+    result = list_plans(session)
+    assert len(result) == len(DEFAULT_PLANS)
+    assert any(p.code == "growth" and p.name == "Growth" for p in result)
+
+
 def test_seed_default_plans_is_idempotent(session):
     created_first = seed_default_plans(session)
     assert created_first == len(DEFAULT_PLANS)

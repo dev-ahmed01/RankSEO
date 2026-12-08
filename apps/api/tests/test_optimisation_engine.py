@@ -23,6 +23,7 @@ from rankseo.models import (
     Opportunity,
     OptimisationApproval,
     OptimisationRecommendation,
+    Page,
 )
 from rankseo.optimisation.recommendations import (
     BulkFilter,
@@ -396,6 +397,31 @@ def test_generate_endpoint_requires_a_target(owner, demo_workspace_with_site):
     _workspace_id, site_id = demo_workspace_with_site
     response = owner.post(f"/api/v1/sites/{site_id}/optimisation/generate", json={})
     assert response.status_code == 422
+
+
+def test_recommendation_detail_route_returns_a_real_profile(db, owner, demo_workspace_with_site):
+    """GET /sites/{id}/optimisation/recommendations/{id} through the real
+    HTTP route - PageProfileOut was a plain BaseModel (no
+    from_attributes=True), so get_recommendation's
+    PageProfileOut.model_validate(profile_row) on a real
+    PageIntelligenceProfile ORM row always raised. Confirmed by actually
+    calling this route - no existing test called it before."""
+    workspace_id, site_id = demo_workspace_with_site
+    page = Page(
+        workspace_id=workspace_id, site_id=site_id, url="https://demo-metadata.rankseo.test/plans",
+        url_path="/plans", title="Plans", is_active=True, crawl_eligible=True, inferred_indexable=True,
+    )
+    db.add(page)
+    db.commit()
+    generated = owner.post(f"/api/v1/sites/{site_id}/optimisation/generate", json={"page_id": page.id, "force_new": True})
+    assert generated.status_code == 200, generated.text
+    recommendation_id = generated.json()["id"]
+
+    detail = owner.get(f"/api/v1/sites/{site_id}/optimisation/recommendations/{recommendation_id}")
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["recommendation"]["id"] == recommendation_id
+    assert body["profile"]["page_id"] == page.id
 
 
 def test_viewer_cannot_generate_or_approve(owner, demo_workspace_with_site):
