@@ -13,15 +13,21 @@
 #
 #   docker compose -f infra/docker-compose.prod.yml --env-file apps/api/.env up -d --build
 #
-# Caddy terminates TLS and reverse-proxies both the web app and the API
-# under one domain (see infra/Caddyfile), so the API is never directly
-# internet-facing and the web app's same-origin cookie/CSRF model (see
-# docs/security.md) keeps working unchanged — only the origin changes
-# from localhost to the real domain.
+# This VPS already hosts other production applications behind a shared
+# Caddy instance - RankSEO does NOT run its own Caddy here and does NOT
+# bind a second public listener to ports 80/443. The `web` service below
+# publishes only on the host's loopback interface; the existing shared
+# Caddy (wherever/however it actually runs) is what terminates TLS and
+# reverse-proxies to it. See infra/Caddyfile for the snippet to add to
+# that existing config, and docs/PRODUCTION_DEPLOYMENT.md for the two
+# possible wiring options depending on the real server's topology. The
+# web app's same-origin cookie/CSRF model (see docs/security.md) is
+# unaffected either way - only the origin changes from localhost to the
+# real domain.
 #
-# No service here publishes a database port. Postgres, the API, and the
-# worker are reachable only on the internal Docker network; Caddy is the
-# only container with a published port (80/443).
+# No service here publishes a database port, and nothing except web's
+# loopback-only mapping publishes any host port at all. Postgres, the
+# API, and the worker are reachable only on the internal Docker network.
 #
 # Secrets: this file reads RANKSEO_DATABASE_URL and every other
 # RANKSEO_* setting straight from apps/api/.env via env_file, exactly
@@ -167,6 +173,17 @@ services:
       PORT: "3000"
     depends_on:
       - api
+    # Loopback-only, NOT 0.0.0.0 - this VPS already runs a shared Caddy
+    # for other applications, and CLAUDE.md is explicit: "Do not bind a
+    # second public Caddy instance to ports 80 and 443." RankSEO owns no
+    # reverse proxy of its own in this file. The existing shared Caddy
+    # (wherever/however it actually runs - not inspected from this
+    # session) reaches this on the host's loopback interface; see
+    # docs/PRODUCTION_DEPLOYMENT.md "Reusing the existing shared Caddy"
+    # for the two concrete wiring options and which one applies depends
+    # on how that existing Caddy is actually deployed on the real server.
+    ports:
+      - "127.0.0.1:3101:3000"
     networks: [rankseo-internal]
     deploy:
       resources:
@@ -175,33 +192,16 @@ services:
           memory: 512m
     logging: *default-logging
 
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    depends_on:
-      - web
-      - api
-    networks: [rankseo-internal]
-    logging: *default-logging
-
 networks:
   rankseo-internal:
     driver: bridge
-    # Not set to `internal: true` because Caddy needs outbound access for
-    # ACME (Let's Encrypt) certificate issuance/renewal. db/api/worker
-    # still never publish a host port regardless of this network's own
-    # internet access - that is what actually keeps them unreachable from
-    # outside the VPS, not this flag.
+    # NOT internal: true - api/worker still need normal outbound
+    # internet access for every third-party call this codebase makes
+    # (GSC, GA4, Shopify, Stripe, and crawling target sites). What
+    # actually keeps db/api/worker/backup unreachable from outside the
+    # VPS is that none of them publish a host port at all - only web
+    # does, and only on loopback (see web's `ports:` above).
 
 volumes:
   rankseo-db-data:
   rankseo-backups:
-  caddy-data:
-  caddy-config:

@@ -5,49 +5,20 @@ applications, using Docker and Caddy. This is the operational
 counterpart to `docs/architecture.md`; read that first if you need the
 system design rationale rather than the deployment steps.
 
-## 1. Repository state and the merge sequence (do this first, carefully)
+## 1. Repository state
 
-Three pull requests are open, each stacked on the last, all currently
-**mergeable** and **CI-green** as of this writing (verified with
-`gh pr list` and `gh pr checks` — re-verify before actually merging,
-since this can go stale):
-
-| PR | Branch | Base | Phases | CI |
-|---|---|---|---|---|
-| [#1](https://github.com/dev-ahmed01/RankSEO/pull/1) | `feat/batch-1-phases-1-3` | `main` | 1-3 (platform, crawling, search data, opportunities) | ✅ |
-| [#2](https://github.com/dev-ahmed01/RankSEO/pull/2) | `feat/batch-2-phases-4-6` | `feat/batch-1-phases-1-3` | 4-6 (metadata, publishing, experiments/learning) + Batch 2.1 hardening | ✅ |
-| [#3](https://github.com/dev-ahmed01/RankSEO/pull/3) | `feat/batch-3-phases-7-9` | `feat/batch-2-phases-4-6` | 7-9 (technical SEO, content/linking, competitor/geo/AI search) | ✅ |
-
-Every Alembic migration across all three PRs forms **one single linear
-chain** (`074d6422ae1f` → ... → the Phase 9 migration) — there is no
-branching or merge-conflict risk in the migration history itself, and a
-full from-scratch replay of the entire chain has been verified
-zero-drift as of PR #3's last commit.
-
-**None of these PRs has been merged.** This document does not merge
-them — that requires your explicit authorisation. The safe sequence,
-when you give it:
-
-1. **Merge #1 into `main`.** A fast-forward or a merge commit both work
-   (GitHub's default). After this, `main` has Phases 1-3.
-2. **Re-target #2 to `main`** (GitHub does this automatically if you
-   delete `feat/batch-1-phases-1-3` after step 1; otherwise edit the
-   PR's base branch manually) and **re-run CI** on the retargeted diff
-   before merging — the diff GitHub shows should now be exactly Phases
-   4-6 + Batch 2.1 against the new `main`, with no unexpected changes.
-   Merge once green.
-3. **Re-target #3 to `main`** the same way, re-run CI, merge once green.
-4. After all three are merged, run the full regression one more time
-   directly on `main` (`pytest`, `tsc --noEmit`, `vitest run`,
-   `next build`, the Alembic drift check) before considering `main`
-   deployable — this is the one point where a rebasing mistake in steps
-   2-3 could have silently introduced a conflict CI's per-branch runs
-   never saw together.
-
-Do not skip the "re-run CI after re-targeting" step: each PR's own CI
-run only ever tested that branch against *its own* base at the time it
-ran, not against what `main` will actually look like once the prior PR
-is merged into it.
+PRs #1-4 (Phases 1-3, Phases 4-6 + Batch 2.1 hardening, Phases 7-9, and
+the production-readiness/handoff branch) are all merged into `main` as
+of the Batch 4 session. `main` is the deploy branch. Phases 10-12
+(revenue intelligence, agency platform + WordPress/Shopify connectors,
+billing/admin/privacy) were developed afterward on
+`feat/batch-4-phases-10-12`, stacked on `main` at the point of merge —
+**check its own PR's status before assuming it is merged too**; this
+document describes deploying whichever of `main` or that branch is
+actually current when you read this, not a fixed historical state.
+Every Alembic migration from Phase 1 through Phase 12 forms one single
+linear chain with zero autogenerate drift, verified by a full
+from-scratch replay at each phase gate (see `docs/BUILD_STATUS.md`).
 
 ## 2. What actually needs to run
 
@@ -66,8 +37,10 @@ suggested baseline" section). The real runtime is:
   syncs/competitor monitoring.
 - **`web`** — the Next.js dashboard, server-rendered, same-origin
   proxy to the API (see `apps/web/next.config.ts`'s `rewrites()`).
-- **Caddy** — reverse proxy + automatic TLS, the only internet-facing
-  container.
+- **No Caddy container in this stack.** This VPS already runs a shared
+  Caddy instance in front of other production applications; RankSEO
+  does not start a second one. See §3a, "Reusing the existing shared
+  Caddy ingress," before going live.
 - Two **cron-triggered one-shot jobs** (`experiment-sweep`, `backup`),
   never long-running services — see §4 and §5.
 
@@ -108,9 +81,6 @@ Generate the other required secrets exactly as `.env.example` instructs
 (`RANKSEO_SECRET_KEY`, `RANKSEO_TOKEN_ENCRYPTION_KEY`). Then:
 
 ```bash
-# Replace the placeholder domain in infra/Caddyfile first.
-sed -i 's/rankseo.example.com/your-real-domain.com/' infra/Caddyfile
-
 docker compose -f infra/docker-compose.prod.yml up -d --build
 docker compose -f infra/docker-compose.prod.yml ps   # confirm all healthy
 
@@ -118,6 +88,33 @@ docker compose -f infra/docker-compose.prod.yml ps   # confirm all healthy
 docker compose -f infra/docker-compose.prod.yml exec api \
     python -m rankseo.cli create-owner --email you@example.com --workspace "Your company"
 ```
+
+At this point `web` is listening on `127.0.0.1:3101` (loopback only,
+confirmed by `curl -I http://127.0.0.1:3101/` returning `200` from
+inside the VPS) but is **not yet reachable from the internet** - that
+is deliberate. Complete §3a next.
+
+### 3a. Reusing the existing shared Caddy ingress
+
+CLAUDE.md is explicit: "Reuse the existing shared Caddy ingress. Do not
+bind a second public Caddy instance to ports 80 and 443." This
+development session has no access to the real VPS, so it cannot
+inspect how that existing Caddy is actually deployed - `infra/Caddyfile`
+in this repo is a **snippet to add to that existing config**, not a
+file RankSEO's own compose loads (there is no `caddy` service in
+`infra/docker-compose.prod.yml`). Before going live:
+
+1. Find the existing Caddy's config file or Caddyfile-equivalent on the
+   real server, and find out whether it runs directly on the host or
+   inside its own Docker container - this changes which of the two
+   options in `infra/Caddyfile`'s trailing comment applies (loopback
+   `reverse_proxy 127.0.0.1:3101` if it runs on the host; joining
+   RankSEO's `web` service to that Caddy's own Docker network and
+   proxying to `web:3000` by Docker DNS name if it runs in a container).
+2. Add the block, substituting the real domain for
+   `rankseo.example.com`.
+3. Reload (not restart) the existing Caddy so other applications it
+   already serves are not interrupted.
 
 Verify before calling it done: `curl -I https://your-real-domain.com/`
 (expect `200` from the sign-in page), `docker compose -f infra/docker-compose.prod.yml exec api python -m rankseo.cli check-config`
@@ -223,11 +220,10 @@ alive, not just that a process is running.
 
 ## 8. Coexisting with other applications on the same VPS
 
-- Caddy is the only container publishing 80/443. If another application
-  on the same VPS also wants to own those ports, run a single shared
-  Caddy instance (or any reverse proxy) in front of both, each with its
-  own domain/subdomain block — do not run two processes both trying to
-  bind 80/443 on the host.
+- RankSEO publishes no container on 80/443 at all - see §3a. The
+  existing shared Caddy already on this VPS owns those ports for every
+  application it serves, RankSEO included; do not run a second process
+  or container trying to bind them.
 - `rankseo-internal`'s Docker network is isolated by Compose's own
   per-project network namespacing; no accidental port collisions with
   another Compose project's internal network.
